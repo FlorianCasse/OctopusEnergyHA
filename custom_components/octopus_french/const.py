@@ -130,6 +130,24 @@ ENERGY_KEY_TO_LABEL: dict[str, str] = {
     "energy_winter_off_peak_hours": "HEURES_CREUSES_HIVER",
 }
 
+PEAK_ENERGY_KEYS: tuple[str, ...] = (
+    "energy_peak_hours",
+    "energy_summer_peak_hours",
+    "energy_winter_peak_hours",
+    "energy_tempo_ete_hp",
+    "energy_tempo_hiver_hp",
+    "energy_tempo_rouge_hp",
+)
+
+OFF_PEAK_ENERGY_KEYS: tuple[str, ...] = (
+    "energy_off_peak_hours",
+    "energy_summer_off_peak_hours",
+    "energy_winter_off_peak_hours",
+    "energy_tempo_ete_hc",
+    "energy_tempo_hiver_hc",
+    "energy_tempo_rouge_hc",
+)
+
 COST_KEY_TO_LABEL: dict[str, str] = {
     "cost_base": "BASE",
     "cost_peak_hours": "HEURES_PLEINES",

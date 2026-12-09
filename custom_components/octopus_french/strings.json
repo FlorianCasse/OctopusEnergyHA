@@ -738,6 +738,37 @@
           }
         }
       },
+      "off_peak_ratio": {
+        "name": "Off-peak share (month)",
+        "state_attributes": {
+          "current_month": {
+            "name": "Month"
+          },
+          "peak_kwh": {
+            "name": "Peak hours (kWh)"
+          },
+          "off_peak_kwh": {
+            "name": "Off-peak hours (kWh)"
+          },
+          "peak_ratio": {
+            "name": "Peak share (%)"
+          }
+        }
+      },
+      "monthly_total_cost": {
+        "name": "Total monthly cost",
+        "state_attributes": {
+          "current_month": {
+            "name": "Month"
+          },
+          "consumption_cost": {
+            "name": "Consumption cost (€)"
+          },
+          "subscription_cost": {
+            "name": "Subscription (€)"
+          }
+        }
+      },
       "current_rate": {
         "name": "Current rate",
         "state_attributes": {

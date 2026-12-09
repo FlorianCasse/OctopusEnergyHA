@@ -16,6 +16,8 @@ from ..const import (
     DOMAIN,
     ENERGY_KEY_TO_LABEL,
     LEDGER_TYPE_ELECTRICITY,
+    OFF_PEAK_ENERGY_KEYS,
+    PEAK_ENERGY_KEYS,
     TEMPO_SHORT_LABELS,
 )
 from ..coordinator import OctopusFrenchDataUpdateCoordinator
@@ -75,6 +77,9 @@ class OctopusElectricitySensor(
             sensor_config.suggested_display_precision
         )
         self._attr_entity_category = sensor_config.entity_category
+        self._attr_entity_registry_enabled_default = (
+            sensor_config.entity_registry_enabled_default
+        )
 
         self._current_month: str | None = None
         self._update_attrs()
@@ -160,9 +165,9 @@ class OctopusElectricitySensor(
         """Get the displayed month in YYYY-MM format."""
         return self._get_month_start().strftime("%Y-%m")
 
-    def _calculate_monthly_total(self) -> float:
-        """Calculate monthly total."""
-        key = self._sensor_config.key
+    def _calculate_monthly_total(self, key: str | None = None) -> float:
+        """Calculate the displayed month's total for ``key`` (default: own key)."""
+        key = key or self._sensor_config.key
         readings = (
             self.coordinator.data.get("electricity_by_prm", {})
             .get(self._prm_id, {})
@@ -211,7 +216,7 @@ class OctopusElectricitySensor(
                         total += float(amount) / 100
                     else:
                         value = stat.get("value")
-                        tariff_rate = self._get_tariff_rate()
+                        tariff_rate = self._get_tariff_rate(key)
                         if value is not None and tariff_rate:
                             total += float(value) * tariff_rate
 
@@ -428,10 +433,10 @@ class OctopusElectricitySensor(
 
         return {}
 
-    def _get_tariff_rate(self) -> float | None:
+    def _get_tariff_rate(self, key: str | None = None) -> float | None:
         """Get the tariff rate from agreements."""
         return get_tariff_rate_for_key(
-            self.coordinator.data, self._prm_id, self._sensor_config.key
+            self.coordinator.data, self._prm_id, key or self._sensor_config.key
         )
 
     def _get_meter_data(self) -> dict | None:
@@ -883,6 +888,66 @@ class OctopusTempoCurrentRateSensor(
     def _is_currently_hc(self) -> bool:
         """Return True if the current time falls within an HC (off-peak) period."""
         return is_off_peak_at(self._resolve_hc_schedule(), dt_util.now().time())
+
+
+class OctopusDerivedMonthlySensor(OctopusElectricitySensor):
+    """Month-to-date figures derived from the monthly totals (no extra API call).
+
+    ``off_peak_ratio``: share of off-peak consumption (%), for HP/HC, two-season
+    HP/HC and Tempo contracts. ``monthly_total_cost``: consumption cost plus the
+    monthly subscription (EUR), for every contract.
+    """
+
+    def _kwh(self, keys: tuple[str, ...]) -> float:
+        """Return the month's kWh summed over ``keys``."""
+        return round(sum(self._calculate_monthly_total(k) for k in keys), 2)
+
+    def _consumption_cost(self) -> float:
+        """Return the month's consumption cost, subscription excluded."""
+        return round(
+            sum(self._calculate_monthly_total(k) for k in COST_KEY_TO_LABEL), 2
+        )
+
+    def _compute_last_reset(self) -> datetime | None:
+        """Only the cost resets monthly; the ratio is an instantaneous share."""
+        if self._sensor_config.key == "monthly_total_cost":
+            return self._get_month_start()
+        return None
+
+    def _compute_native_value(self) -> float | None:
+        """Return the ratio (%) or the total monthly cost (EUR)."""
+        self._current_month = self._get_current_month()
+        if self._sensor_config.key == "off_peak_ratio":
+            peak = self._kwh(PEAK_ENERGY_KEYS)
+            off_peak = self._kwh(OFF_PEAK_ENERGY_KEYS)
+            total = peak + off_peak
+            return round(off_peak / total * 100, 1) if total > 0 else None
+        return round(
+            self._consumption_cost() + self._calculate_monthly_subscription(), 2
+        )
+
+    def _compute_attributes(self) -> dict[str, Any]:
+        """Return the figures the state is derived from."""
+        attributes: dict[str, Any] = {"current_month": self._current_month}
+        if self._sensor_config.key == "off_peak_ratio":
+            peak = self._kwh(PEAK_ENERGY_KEYS)
+            off_peak = self._kwh(OFF_PEAK_ENERGY_KEYS)
+            total = peak + off_peak
+            attributes.update(
+                {
+                    "peak_kwh": peak,
+                    "off_peak_kwh": off_peak,
+                    "peak_ratio": round(peak / total * 100, 1) if total > 0 else None,
+                }
+            )
+        else:
+            attributes.update(
+                {
+                    "consumption_cost": self._consumption_cost(),
+                    "subscription_cost": self._calculate_monthly_subscription(),
+                }
+            )
+        return attributes
 
 
 class OctopusCurrentRateSensor(

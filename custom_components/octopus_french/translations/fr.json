@@ -738,6 +738,37 @@
           }
         }
       },
+      "off_peak_ratio": {
+        "name": "Part des heures creuses (mois)",
+        "state_attributes": {
+          "current_month": {
+            "name": "Mois"
+          },
+          "peak_kwh": {
+            "name": "Heures pleines (kWh)"
+          },
+          "off_peak_kwh": {
+            "name": "Heures creuses (kWh)"
+          },
+          "peak_ratio": {
+            "name": "Part des heures pleines (%)"
+          }
+        }
+      },
+      "monthly_total_cost": {
+        "name": "Coût total mensuel",
+        "state_attributes": {
+          "current_month": {
+            "name": "Mois"
+          },
+          "consumption_cost": {
+            "name": "Coût de la consommation (€)"
+          },
+          "subscription_cost": {
+            "name": "Abonnement (€)"
+          }
+        }
+      },
       "current_rate": {
         "name": "Tarif en cours",
         "state_attributes": {

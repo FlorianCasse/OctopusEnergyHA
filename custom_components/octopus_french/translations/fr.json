@@ -36,6 +36,7 @@
     },
     "error": {
       "cannot_connect": "Impossible de se connecter à Octopus Energy",
+      "api_blocked": "Requête bloquée par le pare-feu d'Octopus Energy (HTTP 403). Réessayez plus tard",
       "invalid_auth": "Identifiants invalides",
       "no_accounts": "Aucun compte trouvé",
       "unknown": "Erreur inattendue"
@@ -734,6 +735,37 @@
           },
           "price_ttc_eur_kwh": {
             "name": "Prix (TTC)"
+          }
+        }
+      },
+      "off_peak_ratio": {
+        "name": "Part des heures creuses (mois)",
+        "state_attributes": {
+          "current_month": {
+            "name": "Mois"
+          },
+          "peak_kwh": {
+            "name": "Heures pleines (kWh)"
+          },
+          "off_peak_kwh": {
+            "name": "Heures creuses (kWh)"
+          },
+          "peak_ratio": {
+            "name": "Part des heures pleines (%)"
+          }
+        }
+      },
+      "monthly_total_cost": {
+        "name": "Coût total mensuel",
+        "state_attributes": {
+          "current_month": {
+            "name": "Mois"
+          },
+          "consumption_cost": {
+            "name": "Coût de la consommation (€)"
+          },
+          "subscription_cost": {
+            "name": "Abonnement (€)"
           }
         }
       },
@@ -1495,6 +1527,10 @@
     }
   },
   "issues": {
+    "api_blocked": {
+      "title": "API Octopus Energy bloquée (HTTP 403)",
+      "description": "L'API d'Octopus Energy rejette les requêtes de l'intégration avec un HTTP 403 de sa couche de protection CloudFront/WAF (« Request blocked »), aucune donnée ne peut donc être actualisée. L'interrogation continue à la cadence normale.\n\nCela se résorbe en général de lui-même en quelques heures ou jours. Si cela persiste, vérifiez que l'adresse IP publique de votre Home Assistant n'est pas signalée (VPN, hébergement mutualisé), puis signalez-le sur le dépôt avec la date et votre fournisseur d'accès. Ce ticket disparaît au prochain rafraîchissement réussi."
+    },
     "hc_fallback_linky": {
       "title": "Plages heures creuses incomplètes sur un contrat Tempo",
       "description": "Le contrat OctoTempo de ce compteur n'expose ni créneaux horaires côté contrat, ni description exploitable dans le calendrier fournisseur. Les plages heures creuses retombent sur l'étiquette du compteur Linky, qui ne connaît qu'un seul jeu de plages : la plage de journée propre à l'été (11h-17h) est donc ignorée, et le capteur binaire Heures Creuses peut se tromper.\n\nMerci de signaler ce cas sur le dépôt avec un diagnostic de l'intégration, pour que la lecture du calendrier soit complétée."

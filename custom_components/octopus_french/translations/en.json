@@ -36,6 +36,7 @@
     },
     "error": {
       "cannot_connect": "Unable to connect to Octopus Energy",
+      "api_blocked": "Request blocked by the Octopus Energy firewall (HTTP 403). Retry later",
       "invalid_auth": "Invalid credentials",
       "no_accounts": "No account found",
       "unknown": "Unexpected error"
@@ -734,6 +735,37 @@
           },
           "price_ttc_eur_kwh": {
             "name": "Price (incl. tax)"
+          }
+        }
+      },
+      "off_peak_ratio": {
+        "name": "Off-peak share (month)",
+        "state_attributes": {
+          "current_month": {
+            "name": "Month"
+          },
+          "peak_kwh": {
+            "name": "Peak hours (kWh)"
+          },
+          "off_peak_kwh": {
+            "name": "Off-peak hours (kWh)"
+          },
+          "peak_ratio": {
+            "name": "Peak share (%)"
+          }
+        }
+      },
+      "monthly_total_cost": {
+        "name": "Total monthly cost",
+        "state_attributes": {
+          "current_month": {
+            "name": "Month"
+          },
+          "consumption_cost": {
+            "name": "Consumption cost (€)"
+          },
+          "subscription_cost": {
+            "name": "Subscription (€)"
           }
         }
       },
@@ -1495,6 +1527,10 @@
     }
   },
   "issues": {
+    "api_blocked": {
+      "title": "Octopus Energy API blocked (HTTP 403)",
+      "description": "The Octopus Energy API rejected the integration's requests with an HTTP 403 from its CloudFront/WAF protection layer (\"Request blocked\"), so no data can be refreshed. Polling continues on the normal schedule.\n\nThis usually clears by itself within hours or days. If it persists, check that your Home Assistant's public IP is not flagged (VPN, shared hosting), then report it on the repository with the date and your IP provider. This issue disappears at the next successful refresh."
+    },
     "hc_fallback_linky": {
       "title": "Incomplete off-peak hours on a Tempo contract",
       "description": "This meter's OctoTempo contract exposes neither contract time slots nor a usable provider calendar description. Off-peak hours fall back to the Linky meter label, which only knows one set of ranges: the summer midday range (11:00-17:00) is therefore ignored, and the off-peak binary sensor may be wrong.\n\nPlease report this case on the repository with an integration diagnostic so calendar parsing can be completed."

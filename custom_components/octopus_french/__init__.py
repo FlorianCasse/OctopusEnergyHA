@@ -33,9 +33,10 @@ from homeassistant.helpers import (
 from homeassistant.helpers import (
     entity_registry as er,
 )
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 from homeassistant.util.json import JsonValueType
 
@@ -50,7 +51,13 @@ from .const import (
 from .coordinator import OctopusFrenchDataUpdateCoordinator
 from .coordinator_fan_club import OctopusFanClubDataUpdateCoordinator
 from .coordinator_intelligent import OctopusIntelligentDataUpdateCoordinator
-from .octopus_french import OctopusConnectionError, OctopusFrenchApiClient
+from .octopus_french import (
+    OctopusBlockedError,
+    OctopusConnectionError,
+    OctopusFrenchApiClient,
+    build_user_agent,
+)
+from .repairs import async_report_api_blocked
 from .statistics_import import OctopusStatisticsImporter
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -184,11 +191,16 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: OctopusFrenchConfigEntry
 ) -> bool:
     """Set up Octopus French Energy from a config entry."""
-    session = async_get_clientsession(hass)
+    # Dedicated session (the shared one cannot carry its own User-Agent and
+    # CloudFront has blocked it): detached when the entry unloads.
+    session = async_create_clientsession(hass, auto_cleanup=False)
+    entry.async_on_unload(session.detach)
+    integration = await async_get_integration(hass, DOMAIN)
     api_client = OctopusFrenchApiClient(
         email=entry.data["email"],
         password=entry.data["password"],
         session=session,
+        user_agent=build_user_agent(str(integration.version)),
     )
 
     api_client.token_manager.restore_refresh_token(
@@ -210,7 +222,7 @@ async def async_setup_entry(
 
     api_client.on_token_update = _persist_refresh_token
 
-    await _async_authenticate(api_client)
+    await _async_authenticate(api_client, hass)
 
     account_number = await _async_get_account_number(
         api_client, entry.data.get("account_number", "")
@@ -270,9 +282,17 @@ def _async_migrate_intelligent_unique_ids(
     return None
 
 
-async def _async_authenticate(api_client: OctopusFrenchApiClient) -> None:
+async def _async_authenticate(
+    api_client: OctopusFrenchApiClient, hass: HomeAssistant | None = None
+) -> None:
     try:
         authenticated = await api_client.authenticate()
+    except OctopusBlockedError as err:
+        if hass is not None:
+            async_report_api_blocked(hass)
+        raise ConfigEntryNotReady(
+            f"Octopus API blocked by CloudFront/WAF (HTTP 403): {err}"
+        ) from err
     except OctopusConnectionError as err:
         raise ConfigEntryNotReady(f"Cannot connect to Octopus API: {err}") from err
 

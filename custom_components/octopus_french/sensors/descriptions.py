@@ -223,6 +223,28 @@ ELECTRICITY_SENSORS: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
+# Capteurs dérivés des données du coordinator (aucun appel API supplémentaire).
+DERIVED_OFF_PEAK_RATIO_SENSOR = SensorEntityDescription(
+    key="off_peak_ratio",
+    icon="mdi:percent-outline",
+    state_class=SensorStateClass.MEASUREMENT,
+    native_unit_of_measurement=PERCENTAGE,
+    suggested_display_precision=1,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    entity_registry_enabled_default=False,
+)
+
+DERIVED_MONTHLY_TOTAL_COST_SENSOR = SensorEntityDescription(
+    key="monthly_total_cost",
+    icon="mdi:cash-multiple",
+    device_class=SensorDeviceClass.MONETARY,
+    state_class=SensorStateClass.TOTAL,
+    native_unit_of_measurement=CURRENCY_EURO,
+    suggested_display_precision=2,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    entity_registry_enabled_default=False,
+)
+
 LATEST_READING_SENSOR = SensorEntityDescription(
     key="latest_reading",
     icon="mdi:calendar-clock",

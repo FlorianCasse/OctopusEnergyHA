@@ -35,6 +35,7 @@ def _make_coordinator(
         OctopusFrenchDataUpdateCoordinator
     )
     coordinator.account_number = "ACC-123"
+    coordinator.data = None
 
     api_client = AsyncMock()
     api_client.get_account_data.return_value = account_data

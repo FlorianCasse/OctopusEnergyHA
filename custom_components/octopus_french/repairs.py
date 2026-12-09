@@ -11,6 +11,7 @@ from .const import (
     COST_KEY_TO_LABEL,
     DOMAIN,
     ENERGY_KEY_TO_LABEL,
+    ISSUE_API_BLOCKED,
     ISSUE_HC_FALLBACK_LINKY,
     ISSUE_UNKNOWN_CONSUMPTION_LABEL,
     TEMPO_TEMPORAL_CLASS_CODES,
@@ -70,6 +71,21 @@ def _unknown_consumption_labels(data: dict[str, Any]) -> set[str]:
                 ):
                     unknown.add(label)
     return unknown
+
+
+def async_report_api_blocked(hass: HomeAssistant) -> None:
+    """Raise a repair issue when CloudFront/WAF blocks the API.
+
+    The next successful main refresh removes it (see ``async_update_issues``).
+    """
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        ISSUE_API_BLOCKED,
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="api_blocked",
+    )
 
 
 def async_update_issues(hass: HomeAssistant, data: dict[str, Any]) -> None:

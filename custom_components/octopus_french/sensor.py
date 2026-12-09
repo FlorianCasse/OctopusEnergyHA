@@ -27,6 +27,8 @@ from .coordinator import OctopusFrenchDataUpdateCoordinator
 from .coordinator_fan_club import OctopusFanClubDataUpdateCoordinator
 from .coordinator_intelligent import OctopusIntelligentDataUpdateCoordinator
 from .sensors.descriptions import (
+    DERIVED_MONTHLY_TOTAL_COST_SENSOR,
+    DERIVED_OFF_PEAK_RATIO_SENSOR,
     ELECTRICITY_INDEX_SENSORS,
     ELECTRICITY_SENSORS,
     FAN_CLUB_DISCOUNT_SENSOR,
@@ -37,6 +39,7 @@ from .sensors.descriptions import (
 )
 from .sensors.electricity import (
     OctopusCurrentRateSensor,
+    OctopusDerivedMonthlySensor,
     OctopusElectricityIndexSensor,
     OctopusElectricitySensor,
     OctopusLatestReadingSensor,
@@ -155,6 +158,18 @@ async def async_setup_entry(
                     entities.append(
                         OctopusElectricitySensor(coordinator, prm_id, sensor_config)
                     )
+
+        entities.append(
+            OctopusDerivedMonthlySensor(
+                coordinator, prm_id, DERIVED_MONTHLY_TOTAL_COST_SENSOR
+            )
+        )
+        if tariff_type in ("HPHC", TARIFF_TYPE_HPHC_TWO_SEASON, TARIFF_TYPE_TEMPO):
+            entities.append(
+                OctopusDerivedMonthlySensor(
+                    coordinator, prm_id, DERIVED_OFF_PEAK_RATIO_SENSOR
+                )
+            )
 
         entities.append(
             OctopusLatestReadingSensor(coordinator, prm_id, LATEST_READING_SENSOR)

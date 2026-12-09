@@ -12,7 +12,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api.intelligent import OctopusIntelligentApiClient
 from .const import INTELLIGENT_SCAN_INTERVAL
-from .octopus_french import OctopusAuthError, OctopusConnectionError
+from .octopus_french import (
+    OctopusAuthError,
+    OctopusBlockedError,
+    OctopusConnectionError,
+)
+from .repairs import async_report_api_blocked
 
 if TYPE_CHECKING:
     from .octopus_french import OctopusFrenchApiClient
@@ -66,6 +71,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(minutes=INTELLIGENT_SCAN_INTERVAL),
             config_entry=config_entry,
         )
+        self.api_client = api_client
         self.intelligent_client = OctopusIntelligentApiClient(api_client)
         self.account_number = account_number
 
@@ -111,6 +117,9 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch all intelligent data from API."""
+        if self.data is not None and await self.api_client.async_should_skip_cycle():
+            _LOGGER.debug("API budget low or paused: keeping the previous data")
+            return self.data
         try:
             devices = await self.intelligent_client.get_devices(self.account_number)
 
@@ -149,6 +158,11 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             }
         except OctopusAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
+        except OctopusBlockedError as err:
+            async_report_api_blocked(self.hass)
+            raise UpdateFailed(
+                f"Intelligent API blocked by CloudFront/WAF: {err}"
+            ) from err
         except (OctopusConnectionError, RuntimeError) as err:
             raise UpdateFailed(
                 f"Error communicating with Intelligent API: {err}"

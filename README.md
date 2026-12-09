@@ -121,6 +121,12 @@ Pour les clients de l'offre **Octopus Fan Club**, un capteur **Réduction Fan Cl
 
 Les données sont rafraîchies automatiquement toutes les **60 minutes** (5 minutes pour Octopus Intelligent, 15 minutes pour le Fan Club). Le service `octopus_french.force_update` permet un rafraîchissement immédiat.
 
+#### Quota de l'API et blocage 403
+
+- L'intégration s'identifie auprès de l'API avec un `User-Agent` explicite (`ha-octopus-french/<version>`) et une session HTTP dédiée.
+- Si l'API répond **HTTP 403** depuis sa couche de protection CloudFront/WAF (« Request blocked »), un ticket **Réparations** « API Octopus Energy bloquée » est créé ; il disparaît au premier rafraîchissement réussi.
+- Le budget de points de l'API (`rateLimitInfo`) est relevé périodiquement : quand il est presque épuisé (moins de 10 % restant) ou que l'API bloque le compte, les rafraîchissements sont suspendus jusqu'à la fin du délai annoncé et les dernières données sont conservées. Un `Retry-After` reçu sur une erreur **429** est respecté.
+
 ---
 
 ## 📋 Entités créées
@@ -257,6 +263,15 @@ L'identifiant exact de l'entité dépend du nom de l'appareil compte : le vérif
 > s'il existe.
 
 ---
+
+#### Capteurs dérivés (Diagnostic, désactivés par défaut)
+
+Calculés à partir des données déjà récupérées (aucun appel API supplémentaire) ; à activer dans **Paramètres → Entités**.
+
+| Entité                          | Type    | Classe   | Contrats              | Description                                                                                                  |
+| ------------------------------- | ------- | -------- | --------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Part des heures creuses (mois)  | Capteur | -        | HPHC, 2 saisons, Tempo| % de la consommation du mois en heures creuses ; attributs `peak_ratio`, `peak_kwh`, `off_peak_kwh`          |
+| Coût total mensuel              | Capteur | Monetary | Tous                  | Coût de la consommation du mois + abonnement mensuel (€) ; attributs `consumption_cost`, `subscription_cost` |
 
 #### Capteurs d'index (Diagnostic)
 

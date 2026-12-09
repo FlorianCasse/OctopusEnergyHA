@@ -1,3 +1,20 @@
+## [4.4.0] - 2026-12-09
+
+### 🐛 Correction — API bloquée par CloudFront/WAF (HTTP 403, issues [#105](https://github.com/domodom30/ha-octopus-french/issues/105), [#106](https://github.com/domodom30/ha-octopus-french/issues/106))
+
+L'intégration utilise désormais une **session HTTP dédiée** (créée au démarrage, libérée au déchargement) et s'identifie avec un `User-Agent` explicite `ha-octopus-french/<version>`. Un HTTP 403 provenant de CloudFront/WAF est distingué des autres erreurs : il n'est pas rejoué, crée un ticket **Réparations** « API Octopus Energy bloquée » (effacé au premier rafraîchissement réussi) et le formulaire de connexion affiche une erreur dédiée.
+
+### ✨ Nouveauté — Suivi du quota de l'API et `Retry-After`
+
+Le budget de points Kraken (`rateLimitInfo`) est relevé au plus tous les 6 cycles de rafraîchissement ; s'il reste moins de 10 % de points ou que l'API bloque le compte, les rafraîchissements sont suspendus jusqu'à la fin du délai annoncé en conservant les dernières données. Le `Retry-After` d'une réponse 429 est respecté (attente en ligne s'il est court, sinon pause).
+
+### ✨ Nouveauté — Capteurs dérivés (diagnostic, désactivés par défaut) (issues [#103](https://github.com/domodom30/ha-octopus-french/issues/103), [#104](https://github.com/domodom30/ha-octopus-french/issues/104))
+
+- **Part des heures creuses (mois)** : % de la consommation du mois en heures creuses (HP/HC, deux saisons, Tempo), avec la consommation HP/HC en attributs.
+- **Coût total mensuel** : coût de la consommation du mois + abonnement (tous contrats).
+
+Ils sont calculés à partir des données du coordinator, sans appel API supplémentaire.
+
 ## [4.3.1] - 2026-11-10
 
 ### ✨ Nouveauté — Électricité : capteur « Tarif en cours » pour les contrats HP/HC (issue [#100](https://github.com/domodom30/ha-octopus-french/issues/100), [#101](https://github.com/domodom30/ha-octopus-french/pull/101))

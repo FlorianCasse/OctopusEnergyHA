@@ -19,9 +19,15 @@ _USER_INPUT = {"email": "user@example.fr", "password": "s3cret"}
 def _mock_clientsession():
     """Avoid building a real aiohttp session (which would create a shared Zeroconf
     instance and trip HA's frame helper) since the API client is mocked anyway."""
-    with patch(
-        "custom_components.octopus_french.config_flow.async_get_clientsession",
-        return_value=MagicMock(),
+    with (
+        patch(
+            "custom_components.octopus_french.config_flow.async_get_clientsession",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "custom_components.octopus_french.config_flow.async_get_integration",
+            AsyncMock(return_value=MagicMock(version="9.9.9")),
+        ),
     ):
         yield
 

@@ -12,7 +12,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api.intelligent import OctopusIntelligentApiClient
 from .const import INTELLIGENT_SCAN_INTERVAL
-from .octopus_french import OctopusAuthError, OctopusConnectionError
+from .octopus_french import (
+    OctopusAuthError,
+    OctopusBlockedError,
+    OctopusConnectionError,
+)
+from .repairs import async_report_api_blocked
 
 if TYPE_CHECKING:
     from .octopus_french import OctopusFrenchApiClient
@@ -149,6 +154,11 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             }
         except OctopusAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
+        except OctopusBlockedError as err:
+            async_report_api_blocked(self.hass)
+            raise UpdateFailed(
+                f"Intelligent API blocked by CloudFront/WAF: {err}"
+            ) from err
         except (OctopusConnectionError, RuntimeError) as err:
             raise UpdateFailed(
                 f"Error communicating with Intelligent API: {err}"

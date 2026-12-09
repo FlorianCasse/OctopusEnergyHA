@@ -28,6 +28,29 @@ class OctopusConnectionError(Exception):
 class OctopusRateLimitError(OctopusConnectionError):
     """Raised when the API rate limit is hit; the caller should retry later."""
 
+    def __init__(self, message: str = "", retry_after: float | None = None) -> None:
+        """Keep the server-requested delay (seconds), when it gave one."""
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class OctopusBlockedError(OctopusConnectionError):
+    """Raised when a CloudFront/WAF layer rejects the request (HTTP 403)."""
+
+
+def build_user_agent(version: str | None) -> str:
+    """Return the explicit User-Agent sent to the Kraken API."""
+    return f"ha-octopus-french/{version or 'unknown'}"
+
+
+def _looks_like_waf_block(headers: Any, body: str) -> bool:
+    """Return whether a 403 comes from CloudFront/WAF rather than from Kraken."""
+    haystack = body.lower()
+    if "request blocked" in haystack or "cloudfront" in haystack:
+        return True
+    via = f"{headers.get('X-Cache', '')} {headers.get('Via', '')}".lower()
+    return "cloudfront" in via
+
 
 GRAPHQL_ENDPOINT = "https://api.oefr-kraken.energy/v1/graphql/"
 
@@ -455,12 +478,17 @@ class OctopusFrenchApiClient:
     """OctopusFrench API Client with robust authentication."""
 
     def __init__(
-        self, email: str, password: str, session: aiohttp.ClientSession
+        self,
+        email: str,
+        password: str,
+        session: aiohttp.ClientSession,
+        user_agent: str | None = None,
     ) -> None:
         """Initialize the API client."""
         self.email = email
         self.password = password
         self._session = session
+        self._user_agent = user_agent or build_user_agent(None)
         self.token_manager = TokenManager()
         self._auth_lock = asyncio.Lock()
         self.on_token_update: Callable[[str | None, float | None], None] | None = None
@@ -476,6 +504,7 @@ class OctopusFrenchApiClient:
         request_headers = {
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "User-Agent": self._user_agent,
         }
         if headers:
             request_headers.update(headers)
@@ -498,6 +527,13 @@ class OctopusFrenchApiClient:
                         MAX_RETRY_ATTEMPTS,
                         body,
                     )
+                    if response.status == 403 and _looks_like_waf_block(
+                        response.headers, body
+                    ):
+                        raise OctopusBlockedError(
+                            "Request blocked by the API's CloudFront/WAF layer "
+                            "(HTTP 403)"
+                        )
                     if 400 <= response.status < 500 and response.status != 429:
                         raise OctopusConnectionError(
                             f"GraphQL endpoint returned HTTP {response.status}"

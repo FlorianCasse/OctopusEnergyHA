@@ -14,8 +14,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DEFAULT_SCAN_INTERVAL, PREVIOUS_MONTH_OVERLAP_DAYS
-from .octopus_french import OctopusAuthError, OctopusConnectionError
-from .repairs import async_update_issues
+from .octopus_french import (
+    OctopusAuthError,
+    OctopusBlockedError,
+    OctopusConnectionError,
+)
+from .repairs import async_report_api_blocked, async_update_issues
 from .tempo_calendar import TempoCalendar
 from .utils import is_electricity_meter_active, is_tempo_contract
 
@@ -60,6 +64,11 @@ class OctopusFrenchDataUpdateCoordinator(DataUpdateCoordinator):
             data = await self._fetch_all_data()
         except OctopusAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
+        except OctopusBlockedError as err:
+            async_report_api_blocked(self.hass)
+            raise UpdateFailed(
+                f"API blocked by CloudFront/WAF (HTTP 403): {err}"
+            ) from err
         except OctopusConnectionError as err:
             raise UpdateFailed(f"Connection error: {err}") from err
         except UpdateFailed:

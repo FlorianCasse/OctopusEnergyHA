@@ -9,7 +9,9 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.loader import async_get_integration
 
 from .const import (
     CONF_ACCOUNT_NUMBER,
@@ -19,11 +21,26 @@ from .const import (
 )
 from .octopus_french import (
     OctopusAuthError,
+    OctopusBlockedError,
     OctopusConnectionError,
     OctopusFrenchApiClient,
+    build_user_agent,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def _async_build_client(
+    hass: HomeAssistant, email: str, password: str
+) -> OctopusFrenchApiClient:
+    """Build an API client that identifies itself with the explicit User-Agent."""
+    integration = await async_get_integration(hass, DOMAIN)
+    return OctopusFrenchApiClient(
+        email,
+        password,
+        async_get_clientsession(hass),
+        user_agent=build_user_agent(str(integration.version)),
+    )
 
 
 class OctopusFrenchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -48,8 +65,8 @@ class OctopusFrenchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self.email = user_input[CONF_EMAIL]
             self.password = user_input[CONF_PASSWORD]
-            self.api_client = OctopusFrenchApiClient(
-                self.email, self.password, async_get_clientsession(self.hass)
+            self.api_client = await _async_build_client(
+                self.hass, self.email, self.password
             )
 
             try:
@@ -71,6 +88,8 @@ class OctopusFrenchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             except OctopusAuthError:
                 errors["base"] = "invalid_auth"
+            except OctopusBlockedError:
+                errors["base"] = "api_blocked"
             except (OctopusConnectionError, ConnectionError, TimeoutError):
                 errors["base"] = "cannot_connect"
             except ValueError:
@@ -144,8 +163,8 @@ class OctopusFrenchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             reauth_entry = self._get_reauth_entry()
             email = reauth_entry.data[CONF_EMAIL]
-            api_client = OctopusFrenchApiClient(
-                email, user_input[CONF_PASSWORD], async_get_clientsession(self.hass)
+            api_client = await _async_build_client(
+                self.hass, email, user_input[CONF_PASSWORD]
             )
 
             try:
@@ -165,6 +184,8 @@ class OctopusFrenchConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
             except OctopusAuthError:
                 errors["base"] = "invalid_auth"
+            except OctopusBlockedError:
+                errors["base"] = "api_blocked"
             except (OctopusConnectionError, ConnectionError, TimeoutError):
                 errors["base"] = "cannot_connect"
 

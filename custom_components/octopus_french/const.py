@@ -24,6 +24,7 @@ SERVICE_PURGE_ORPHAN_STATISTICS = "purge_orphan_statistics"
 
 ISSUE_HC_FALLBACK_LINKY = "hc_fallback_linky_{}"
 ISSUE_UNKNOWN_CONSUMPTION_LABEL = "unknown_consumption_label_{}"
+ISSUE_API_BLOCKED = "api_blocked"
 
 TARIFF_TYPE_TEMPO = "TEMPO"
 TEMPO_TIME_ZONE = ZoneInfo("Europe/Paris")

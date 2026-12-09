@@ -274,3 +274,18 @@ async def test_coordinator_never_skips_first_refresh() -> None:
 
     coordinator.api_client.async_should_skip_cycle.assert_not_awaited()
     coordinator._fetch_all_data.assert_awaited_once()
+
+
+async def test_rate_limited_budget_read_skips_the_cycle(
+    client: OctopusFrenchApiClient,
+) -> None:
+    """Si la lecture du budget est elle-même limitée, le cycle est sauté."""
+
+    async def _limited(*args: Any, **kwargs: Any) -> Any:
+        client.pause_for()
+        raise OctopusRateLimitError("KT-CT-1199")
+
+    client.execute_with_auth.side_effect = _limited
+
+    assert await client.async_should_skip_cycle() is True
+    assert await client.async_should_skip_cycle() is True

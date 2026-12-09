@@ -87,8 +87,8 @@ def _looks_like_waf_block(headers: Any, body: str) -> bool:
     haystack = body.lower()
     if "request blocked" in haystack or "cloudfront" in haystack:
         return True
-    via = f"{headers.get('X-Cache', '')} {headers.get('Via', '')}".lower()
-    return "cloudfront" in via
+    # Via/X-Cache hits are on every relayed response: only an edge error counts.
+    return "error from cloudfront" in headers.get("X-Cache", "").lower()
 
 
 GRAPHQL_ENDPOINT = "https://api.oefr-kraken.energy/v1/graphql/"
@@ -676,6 +676,9 @@ class OctopusFrenchApiClient:
             return False
         self._cycles_since_check = 0
         status = await self.async_get_rate_limit()
+        if status is None:
+            # The read itself may have been rate limited (pause just set).
+            return self.pause_remaining > 0
         if status is not None and (status.is_blocked or status.is_low):
             _LOGGER.warning(
                 "Kraken points budget low (%s/%s remaining, blocked=%s): "

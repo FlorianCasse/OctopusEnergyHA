@@ -18,6 +18,7 @@ from .octopus_french import (
     OctopusAuthError,
     OctopusBlockedError,
     OctopusConnectionError,
+    OctopusRateLimitError,
 )
 from .repairs import async_report_api_blocked, async_update_issues
 from .tempo_calendar import TempoCalendar
@@ -144,6 +145,8 @@ class OctopusFrenchDataUpdateCoordinator(DataUpdateCoordinator):
                 index = await self.api_client.get_electricity_index(
                     account_number, prm_id
                 )
+            except (OctopusBlockedError, OctopusRateLimitError):
+                raise
             except OctopusConnectionError as err:
                 _LOGGER.warning(
                     "Failed to fetch electricity data for PRM %s: %s", prm_id, err
@@ -190,6 +193,8 @@ class OctopusFrenchDataUpdateCoordinator(DataUpdateCoordinator):
                     )
                     if gas_data["index"]:
                         gas_data["source"] = "gasReading"
+            except (OctopusBlockedError, OctopusRateLimitError):
+                raise
             except OctopusConnectionError as err:
                 _LOGGER.warning("Failed to fetch gas data for PCE %s: %s", pce_ref, err)
                 return pce_ref, gas_data
@@ -219,6 +224,8 @@ class OctopusFrenchDataUpdateCoordinator(DataUpdateCoordinator):
         async def fetch_payments() -> dict:
             try:
                 return await self.api_client.get_all_payment_requests(ledgers)
+            except (OctopusBlockedError, OctopusRateLimitError):
+                raise
             except OctopusConnectionError as err:
                 _LOGGER.warning("Failed to fetch payment requests: %s", err)
                 return {}

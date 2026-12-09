@@ -23,6 +23,7 @@ from custom_components.octopus_french.octopus_french import (
     OctopusBlockedError,
     OctopusConnectionError,
     OctopusFrenchApiClient,
+    OctopusRateLimitError,
     build_user_agent,
 )
 from custom_components.octopus_french.repairs import async_update_issues
@@ -102,7 +103,6 @@ async def test_auth_header_does_not_drop_user_agent() -> None:
     [
         (_CLOUDFRONT_BODY, {}),
         ("blocked", {"X-Cache": "Error from cloudfront"}),
-        ("blocked", {"Via": "1.1 abc.cloudfront.net (CloudFront)"}),
     ],
 )
 async def test_403_cloudfront_raises_blocked_error_without_retry(
@@ -115,6 +115,55 @@ async def test_403_cloudfront_raises_blocked_error_without_retry(
         await client._async_execute("{ x }")
 
     assert session.post.call_count == 1
+
+
+async def test_403_relayed_by_cloudfront_is_not_classed_as_waf() -> None:
+    """Via/X-Cache « Miss » sont sur toute réponse relayée : pas un blocage WAF."""
+    client, _ = _client(
+        _FakeResponse(
+            403,
+            '{"detail": "forbidden"}',
+            {
+                "Via": "1.1 abc.cloudfront.net (CloudFront)",
+                "X-Cache": "Miss from cloudfront",
+            },
+        )
+    )
+
+    with pytest.raises(OctopusConnectionError) as err:
+        await client._async_execute("{ x }")
+
+    assert not isinstance(err.value, OctopusBlockedError)
+
+
+@pytest.mark.parametrize(
+    "error", [OctopusBlockedError("403"), OctopusRateLimitError("429")]
+)
+async def test_mid_cycle_block_is_not_swallowed_by_section_handlers(
+    hass: HomeAssistant, error: Exception
+) -> None:
+    """Un 403 WAF / 429 pendant les relevés fait échouer le cycle (pas de données à 0)."""
+    coordinator = OctopusFrenchDataUpdateCoordinator.__new__(
+        OctopusFrenchDataUpdateCoordinator
+    )
+    coordinator.hass = hass
+    coordinator.data = None
+    coordinator.account_number = "A-1"
+    api = AsyncMock()
+    api.get_account_data.return_value = {
+        "account_id": "acc",
+        "account_number": "A-1",
+        "supply_points": {"electricity": [{"prm": "P1"}], "gas": []},
+        "ledgers": {},
+    }
+    api.get_energy_readings.side_effect = error
+    coordinator.api_client = api
+
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+
+    if isinstance(error, OctopusBlockedError):
+        assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_API_BLOCKED)
 
 
 async def test_blocked_error_is_a_connection_error() -> None:
@@ -272,3 +321,17 @@ async def test_setup_uses_dedicated_session_closed_on_unload(
 
     assert entry.state is ConfigEntryState.NOT_LOADED
     session.detach.assert_called_once()
+
+
+def test_config_flow_error_text_does_not_promise_a_repair_issue() -> None:
+    """Le config flow ne crée pas d'issue : le texte ne doit pas y renvoyer."""
+    import json
+    from pathlib import Path
+
+    base = Path(__file__).parents[1] / "custom_components/octopus_french"
+    for name in ("strings.json", "translations/en.json", "translations/fr.json"):
+        text = json.loads((base / name).read_text(encoding="utf-8"))["config"]["error"][
+            "api_blocked"
+        ]
+        assert "repair" not in text.lower()
+        assert "réparation" not in text.lower()

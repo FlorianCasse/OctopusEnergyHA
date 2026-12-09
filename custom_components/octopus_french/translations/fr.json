@@ -36,7 +36,7 @@
     },
     "error": {
       "cannot_connect": "Impossible de se connecter à Octopus Energy",
-      "api_blocked": "Requête bloquée par le pare-feu d'Octopus Energy (HTTP 403). Réessayez plus tard ; voir le ticket de réparation",
+      "api_blocked": "Requête bloquée par le pare-feu d'Octopus Energy (HTTP 403). Réessayez plus tard",
       "invalid_auth": "Identifiants invalides",
       "no_accounts": "Aucun compte trouvé",
       "unknown": "Erreur inattendue"

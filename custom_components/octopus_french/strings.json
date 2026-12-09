@@ -36,7 +36,7 @@
     },
     "error": {
       "cannot_connect": "Unable to connect to Octopus Energy",
-      "api_blocked": "Request blocked by the Octopus Energy firewall (HTTP 403). Retry later; see the repair issue for details",
+      "api_blocked": "Request blocked by the Octopus Energy firewall (HTTP 403). Retry later",
       "invalid_auth": "Invalid credentials",
       "no_accounts": "No account found",
       "unknown": "Unexpected error"

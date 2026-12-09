@@ -60,6 +60,9 @@ class OctopusFrenchDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from API."""
+        if self.data is not None and await self.api_client.async_should_skip_cycle():
+            _LOGGER.debug("API budget low or paused: keeping the previous data")
+            return self.data
         try:
             data = await self._fetch_all_data()
         except OctopusAuthError as err:

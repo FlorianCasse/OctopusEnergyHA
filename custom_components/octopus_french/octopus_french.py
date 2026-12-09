@@ -3,9 +3,12 @@
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar
 
 import aiohttp
@@ -43,6 +46,42 @@ def build_user_agent(version: str | None) -> str:
     return f"ha-octopus-french/{version or 'unknown'}"
 
 
+def _parse_retry_after(value: str | None) -> float | None:
+    """Parse a Retry-After header (delay in seconds or HTTP date) into seconds."""
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        seconds = (when - datetime.now(UTC)).total_seconds()
+    return max(seconds, 0.0)
+
+
+@dataclass(frozen=True)
+class RateLimitStatus:
+    """Kraken points budget, as reported by ``rateLimitInfo``."""
+
+    limit: int | None
+    remaining: int | None
+    used: int | None
+    ttl: int | None
+    is_blocked: bool
+
+    @property
+    def is_low(self) -> bool:
+        """Return whether less than RATE_LIMIT_LOW_RATIO of the budget is left."""
+        if not self.limit or self.remaining is None:
+            return False
+        return self.remaining < self.limit * RATE_LIMIT_LOW_RATIO
+
+
 def _looks_like_waf_block(headers: Any, body: str) -> bool:
     """Return whether a 403 comes from CloudFront/WAF rather than from Kraken."""
     haystack = body.lower()
@@ -59,7 +98,29 @@ MAX_RETRY_ATTEMPTS = 3
 RETRY_DELAY = 1
 MAX_PAGINATION_PAGES = 50
 RATE_LIMIT_ERROR_CODE = "KT-CT-1199"
+# Budget de points Kraken : lecture au plus tous les N cycles (tous coordinators
+# confondus), pause quand il reste moins de 10 % du plafond ou que l'API bloque.
+RATE_LIMIT_CHECK_EVERY_CYCLES = 6
+RATE_LIMIT_LOW_RATIO = 0.10
+RATE_LIMIT_MIN_PAUSE = 60
+RATE_LIMIT_MAX_PAUSE = 3600
+RATE_LIMIT_DEFAULT_PAUSE = 300
+RETRY_AFTER_INLINE_MAX = 30
 DEFAULT_REFRESH_EXPIRY = 7 * 24 * 3600
+
+QUERY_RATE_LIMIT = """
+query RateLimit {
+    rateLimitInfo {
+        pointsAllowanceRateLimit {
+            limit
+            remainingPoints
+            usedPoints
+            ttl
+            isBlocked
+        }
+    }
+}
+"""
 
 MUTATION_LOGIN = """
 mutation obtainKrakenToken($input: ObtainJSONWebTokenInput!) {
@@ -489,6 +550,9 @@ class OctopusFrenchApiClient:
         self.password = password
         self._session = session
         self._user_agent = user_agent or build_user_agent(None)
+        self.rate_limit: RateLimitStatus | None = None
+        self._paused_until = 0.0
+        self._cycles_since_check = RATE_LIMIT_CHECK_EVERY_CYCLES
         self.token_manager = TokenManager()
         self._auth_lock = asyncio.Lock()
         self.on_token_update: Callable[[str | None, float | None], None] | None = None
@@ -534,6 +598,24 @@ class OctopusFrenchApiClient:
                             "Request blocked by the API's CloudFront/WAF layer "
                             "(HTTP 403)"
                         )
+                    if response.status == 429:
+                        retry_after = _parse_retry_after(
+                            response.headers.get("Retry-After")
+                        )
+                        last_attempt = attempt == MAX_RETRY_ATTEMPTS - 1
+                        if (
+                            retry_after is not None
+                            and retry_after <= RETRY_AFTER_INLINE_MAX
+                            and not last_attempt
+                        ):
+                            await asyncio.sleep(retry_after)
+                            continue
+                        if retry_after is not None or last_attempt:
+                            self.pause_for(retry_after)
+                            raise OctopusRateLimitError(
+                                "Rate limited by the API (HTTP 429)",
+                                retry_after=retry_after,
+                            )
                     if 400 <= response.status < 500 and response.status != 429:
                         raise OctopusConnectionError(
                             f"GraphQL endpoint returned HTTP {response.status}"
@@ -545,6 +627,67 @@ class OctopusFrenchApiClient:
                     await asyncio.sleep(RETRY_DELAY * (attempt + 1))
                     continue
         raise OctopusConnectionError("Unable to reach GraphQL endpoint after retries")
+
+    def pause_for(self, seconds: float | None = None) -> None:
+        """Pause polling for ``seconds`` (default: RATE_LIMIT_DEFAULT_PAUSE)."""
+        delay = RATE_LIMIT_DEFAULT_PAUSE if seconds is None else seconds
+        delay = min(max(delay, RATE_LIMIT_MIN_PAUSE), RATE_LIMIT_MAX_PAUSE)
+        self._paused_until = max(self._paused_until, time.monotonic() + delay)
+        # Re-read the budget on the next cycle that follows the pause.
+        self._cycles_since_check = RATE_LIMIT_CHECK_EVERY_CYCLES
+
+    @property
+    def pause_remaining(self) -> float:
+        """Return the seconds left before polling may resume (0 when free)."""
+        return max(self._paused_until - time.monotonic(), 0.0)
+
+    async def async_get_rate_limit(self) -> RateLimitStatus | None:
+        """Read the points budget; never raises (the field may be unavailable)."""
+        try:
+            result = await self.execute_with_auth(query=QUERY_RATE_LIMIT)
+        except (OctopusAuthError, OctopusConnectionError) as err:
+            _LOGGER.debug("Unable to read rateLimitInfo: %s", err)
+            return None
+        points = ((result.get("data") or {}).get("rateLimitInfo") or {}).get(
+            "pointsAllowanceRateLimit"
+        )
+        if not points:
+            return None
+        self.rate_limit = RateLimitStatus(
+            limit=points.get("limit"),
+            remaining=points.get("remainingPoints"),
+            used=points.get("usedPoints"),
+            ttl=points.get("ttl"),
+            is_blocked=bool(points.get("isBlocked")),
+        )
+        return self.rate_limit
+
+    async def async_should_skip_cycle(self) -> bool:
+        """Tell a coordinator to skip this refresh because the budget is low.
+
+        Called once per coordinator cycle. The budget is only read every
+        RATE_LIMIT_CHECK_EVERY_CYCLES calls; a low budget, a block or a recent
+        429 pauses polling until the budget is expected to be back.
+        """
+        if self.pause_remaining > 0:
+            return True
+        self._cycles_since_check += 1
+        if self._cycles_since_check < RATE_LIMIT_CHECK_EVERY_CYCLES:
+            return False
+        self._cycles_since_check = 0
+        status = await self.async_get_rate_limit()
+        if status is not None and (status.is_blocked or status.is_low):
+            _LOGGER.warning(
+                "Kraken points budget low (%s/%s remaining, blocked=%s): "
+                "skipping refreshes for about %s s",
+                status.remaining,
+                status.limit,
+                status.is_blocked,
+                status.ttl,
+            )
+            self.pause_for(status.ttl)
+            return True
+        return False
 
     @staticmethod
     def _extract_error_messages(result: dict[str, Any]) -> list[str]:
@@ -576,6 +719,7 @@ class OctopusFrenchApiClient:
             raise OctopusConnectionError("Failed to reach authentication server")
 
         if self._is_rate_limited(result):
+            self.pause_for()
             raise OctopusRateLimitError(
                 f"Rate limited by the API ({RATE_LIMIT_ERROR_CODE}): "
                 + ", ".join(self._extract_error_messages(result))
@@ -665,6 +809,7 @@ class OctopusFrenchApiClient:
             error_messages = self._extract_error_messages(result)
 
             if self._is_rate_limited(result):
+                self.pause_for()
                 raise OctopusRateLimitError(
                     f"Rate limited by the API ({RATE_LIMIT_ERROR_CODE}): "
                     + "; ".join(error_messages)

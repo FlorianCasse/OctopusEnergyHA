@@ -89,6 +89,7 @@ async def _setup_entry(hass: HomeAssistant) -> MockConfigEntry:
         client.get_accounts = AsyncMock(return_value=[{"number": "A-123"}])
         client.get_account_data = AsyncMock(return_value=dict(_ACCOUNT_DATA))
         client.get_all_payment_requests = AsyncMock(return_value={})
+        client.async_should_skip_cycle = AsyncMock(return_value=False)
 
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

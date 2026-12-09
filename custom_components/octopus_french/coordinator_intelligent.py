@@ -71,6 +71,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(minutes=INTELLIGENT_SCAN_INTERVAL),
             config_entry=config_entry,
         )
+        self.api_client = api_client
         self.intelligent_client = OctopusIntelligentApiClient(api_client)
         self.account_number = account_number
 
@@ -116,6 +117,9 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch all intelligent data from API."""
+        if self.data is not None and await self.api_client.async_should_skip_cycle():
+            _LOGGER.debug("API budget low or paused: keeping the previous data")
+            return self.data
         try:
             devices = await self.intelligent_client.get_devices(self.account_number)
 

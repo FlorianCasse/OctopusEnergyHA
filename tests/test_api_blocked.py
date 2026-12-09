@@ -174,6 +174,7 @@ async def test_coordinator_blocked_creates_issue_then_success_clears_it(
         OctopusFrenchDataUpdateCoordinator
     )
     coordinator.hass = hass
+    coordinator.data = None
     coordinator._fetch_all_data = AsyncMock(  # type: ignore[method-assign]
         side_effect=OctopusBlockedError("403")
     )
@@ -254,6 +255,7 @@ async def test_setup_uses_dedicated_session_closed_on_unload(
             }
         )
         client.get_all_payment_requests = AsyncMock(return_value={})
+        client.async_should_skip_cycle = AsyncMock(return_value=False)
 
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

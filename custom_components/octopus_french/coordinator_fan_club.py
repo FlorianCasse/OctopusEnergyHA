@@ -73,6 +73,7 @@ class OctopusFanClubDataUpdateCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(minutes=FAN_CLUB_SCAN_INTERVAL),
             config_entry=config_entry,
         )
+        self.api_client = api_client
         self.fan_club_client = OctopusFanClubApiClient(api_client)
         self.account_number = account_number
 
@@ -82,6 +83,9 @@ class OctopusFanClubDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch the Fan Club statuses from API."""
+        if self.data is not None and await self.api_client.async_should_skip_cycle():
+            _LOGGER.debug("API budget low or paused: keeping the previous data")
+            return self.data
         try:
             statuses = await self.fan_club_client.get_fan_club_status(
                 self.account_number

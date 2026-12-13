@@ -6,6 +6,8 @@ from ..octopus_french import (
     OctopusAuthError,
     OctopusBlockedError,
     OctopusConnectionError,
+    safe_error_code,
+    safe_error_path,
 )
 
 if TYPE_CHECKING:
@@ -198,7 +200,22 @@ class OctopusDevicesError(Exception):
 
 
 class OctopusHistoryError(Exception):
-    """Raised when a S2/S1 history response cannot be used."""
+    """Raised when a S2/S1 history response cannot be used.
+
+    ``codes`` and ``paths`` carry only the Kraken ``extensions.errorCode`` values
+    and the GraphQL ``path`` of the errors (field names and list indexes): never
+    a message, which could echo an identifier.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        codes: tuple[str, ...] = (),
+        paths: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.codes = codes
+        self.paths = paths
 
 
 class OctopusHistoryFieldDisabledError(OctopusHistoryError):
@@ -231,24 +248,33 @@ def _check_history_errors(response: dict[str, Any]) -> None:
         [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
     )
     codes: set[str] = set()
+    paths: set[str] = set()
     messages: list[str] = []
     for error in items:
         extensions = error.get("extensions")
-        if isinstance(extensions, dict) and isinstance(
-            extensions.get("errorCode"), str
+        if (
+            isinstance(extensions, dict)
+            and (code := safe_error_code(extensions.get("errorCode"))) is not None
         ):
-            codes.add(extensions["errorCode"])
+            codes.add(code)
+        if (path := safe_error_path(error.get("path"))) is not None:
+            paths.add(path)
         messages.append(str(error.get("message") or ""))
+    code_t, path_t = tuple(sorted(codes)), tuple(sorted(paths))
     if "KT-CT-1113" in codes or any(
         marker in message.lower()
         for message in messages
         for marker in _VALIDATION_MARKERS
     ):
-        raise OctopusHistoryFieldDisabledError("; ".join(sorted(codes)) or "validation")
+        raise OctopusHistoryFieldDisabledError(
+            "; ".join(code_t) or "validation", code_t, path_t
+        )
     if "KT-CT-1188" in codes:
-        raise OctopusHistoryComplexityError("KT-CT-1188")
+        raise OctopusHistoryComplexityError("KT-CT-1188", code_t, path_t)
     raise OctopusHistoryError(
-        "history response contains errors: " + (", ".join(sorted(codes)) or "unknown")
+        "history response contains errors: " + (", ".join(code_t) or "unknown"),
+        code_t,
+        path_t,
     )
 
 
@@ -257,12 +283,14 @@ async def _execute_history(
 ) -> dict[str, Any]:
     """Run a history query; map HTTP 400, errors and unreadable bodies."""
     try:
-        response = await api_client.execute_with_auth(query, variables)
+        response = await api_client.execute_with_auth(
+            query, variables, log_errors=False
+        )
     except (OctopusAuthError, OctopusBlockedError):
         raise
     except OctopusConnectionError as err:
         if type(err) is OctopusConnectionError and "HTTP 400" in str(err):
-            raise OctopusHistoryBadRequestError(str(err)) from err
+            raise OctopusHistoryBadRequestError(str(err), err.codes, err.paths) from err
         raise
     if not isinstance(response, dict):
         raise OctopusHistoryError("history response is not an object")

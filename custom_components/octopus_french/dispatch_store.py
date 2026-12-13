@@ -516,8 +516,8 @@ class DispatchHistory:
                     "credited_outside_hc_kwh": existing["credited_outside_hc_kwh"],
                 }
                 is_new = False
-            if record["source"] == SOURCE_S2:
-                self._absorb_s1(key, record)
+            if record["source"] == SOURCE_S2 and self._absorb_s1(key, record):
+                is_new = False  # announced from S1: no second event
             compute_piloted(record, schedule)
             self._credit(record)
             stored[key] = record
@@ -525,8 +525,18 @@ class DispatchHistory:
                 new.append(record)
         return new
 
-    def _absorb_s1(self, key: str, record: dict[str, Any]) -> None:
+    def mark_announced(self, session: dict[str, Any]) -> None:
+        """Remember that an event was fired for this stored session."""
+        start = parse_utc(session["start"])
+        if start is None:
+            return
+        stored = self.data["sessions"].get(session_key(session["device_id"], start))
+        if stored is not None:
+            stored["announced"] = True
+
+    def _absorb_s1(self, key: str, record: dict[str, Any]) -> bool:
         """Delete the S1 sessions contained in a S2 one, carrying their credit."""
+        absorbed = False
         for other_key, other in list(self.data["sessions"].items()):
             if (
                 other_key != key
@@ -537,6 +547,8 @@ class DispatchHistory:
                 record["credited_kwh"] += other["credited_kwh"]
                 record["credited_outside_hc_kwh"] += other["credited_outside_hc_kwh"]
                 del self.data["sessions"][other_key]
+                absorbed = absorbed or bool(other.get("announced"))
+        return absorbed
 
     def _credit(self, record: dict[str, Any]) -> None:
         """Monotonic credit: add max(0, current - already credited), never subtract."""

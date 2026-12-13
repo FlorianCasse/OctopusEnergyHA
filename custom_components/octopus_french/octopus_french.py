@@ -582,7 +582,17 @@ class OctopusFrenchApiClient:
                     timeout=aiohttp.ClientTimeout(total=30),
                 ) as response:
                     if response.status == 200:
-                        return await response.json()
+                        try:
+                            payload_json = await response.json()
+                        except ValueError as err:
+                            raise OctopusConnectionError(
+                                "GraphQL response is not valid JSON"
+                            ) from err
+                        if not isinstance(payload_json, dict):
+                            raise OctopusConnectionError(
+                                "GraphQL response is not a JSON object"
+                            )
+                        return payload_json
                     body = (await response.text())[:500]
                     _LOGGER.warning(
                         "GraphQL endpoint returned HTTP %s (attempt %s/%s): %s",

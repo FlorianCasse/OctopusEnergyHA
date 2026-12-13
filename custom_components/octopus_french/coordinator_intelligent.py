@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api.intelligent import (
+    OctopusDevicesError,
     OctopusIntelligentApiClient,
     OctopusPlannedDispatchesError,
 )
@@ -141,7 +142,12 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             if self.data is not None:
                 self.data["devices"] = devices
                 self.async_set_updated_data(self.data)
-        except (OctopusAuthError, OctopusConnectionError, RuntimeError) as err:
+        except (
+            OctopusAuthError,
+            OctopusConnectionError,
+            OctopusDevicesError,
+            RuntimeError,
+        ) as err:
             _LOGGER.error(
                 "Failed to refresh Octopus Intelligent devices for account %s: %s",
                 self.account_number,
@@ -154,7 +160,19 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             _LOGGER.debug("API budget low or paused: keeping the previous data")
             return self.data
         try:
-            devices = await self.intelligent_client.get_devices(self.account_number)
+            try:
+                devices = await self.intelligent_client.get_devices(
+                    self.account_number
+                )
+            except OctopusDevicesError as err:
+                if self.data is None:
+                    devices = []
+                else:
+                    # Error response, not an empty account: keep the last data.
+                    _LOGGER.warning(
+                        "Devices response unusable, keeping previous data: %s", err
+                    )
+                    return self.data
 
             preferences: dict[str, Any] = {}
 

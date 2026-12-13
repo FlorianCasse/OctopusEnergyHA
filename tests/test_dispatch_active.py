@@ -643,3 +643,60 @@ async def test_preferences_outage_still_publishes_status_and_windows(
     assert coordinator.data["preferences"] == {"weekdayTargetSoc": 80}
     assert coordinator.data["dispatches"][DEV] == []
     assert _published(sensor) == "off"
+
+
+# --- Revue tour 2, point 3 : liste d'appareils partielle -------------------------
+
+
+async def test_partial_devices_list_with_errors_is_usable(
+    hass: HomeAssistant,
+) -> None:
+    """
+    protects=data.devices avec un véhicule valide reste exploitable malgré une clé errors (erreur sur ses préférences)
+    fails_when=la liste partielle est rejetée, remplacée par [] au premier cycle et Intelligent désactivé jusqu'au rechargement
+    no_claim=réponse partielle simulée ; la forme réelle des erreurs partielles de Kraken n'est pas vue
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        OctopusDevicesError,
+        OctopusIntelligentApiClient,
+    )
+
+    api = MagicMock()
+    api.execute_with_auth = AsyncMock(
+        return_value={
+            "errors": [{"message": "preferences failed"}],
+            "data": {"devices": [_device(DEV), None]},
+        }
+    )
+    client = OctopusIntelligentApiClient(api)
+    assert [d["id"] for d in await client.get_devices("A")] == [DEV]
+    api.execute_with_auth.return_value = {
+        "errors": [{"message": "x"}],
+        "data": {"devices": [None]},
+    }
+    with pytest.raises(OctopusDevicesError):
+        await client.get_devices("A")
+
+
+async def test_partial_devices_list_survives_first_cycle(coordinator) -> None:
+    """
+    protects=au premier cycle, la liste partielle fournit les appareils au coordinateur
+    fails_when=data["devices"] est vide alors que le véhicule est présent
+    no_claim=client API simulé au niveau get_devices
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        OctopusIntelligentApiClient,
+    )
+
+    api = MagicMock()
+    api.execute_with_auth = AsyncMock(
+        return_value={
+            "errors": [{"message": "preferences failed"}],
+            "data": {"devices": [_device(DEV)]},
+        }
+    )
+    coordinator.intelligent_client.get_devices = OctopusIntelligentApiClient(
+        api
+    ).get_devices
+    await coordinator.async_refresh()
+    assert [d["id"] for d in coordinator.data["devices"]] == [DEV]

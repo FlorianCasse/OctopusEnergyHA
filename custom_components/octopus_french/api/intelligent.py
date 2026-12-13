@@ -191,12 +191,16 @@ class OctopusIntelligentApiClient:
         response = await self.api_client.execute_with_auth(
             QUERY_DEVICES, {"accountNumber": account_number}
         )
-        if not isinstance(response, dict) or "errors" in response:
-            raise OctopusDevicesError("devices response is missing or has errors")
+        if not isinstance(response, dict):
+            raise OctopusDevicesError("devices response is missing")
         data = response.get("data")
-        devices = data.get("devices") if isinstance(data, dict) else None
-        if not isinstance(devices, list):
+        raw = data.get("devices") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
             raise OctopusDevicesError("devices missing or not a list")
+        devices = [d for d in raw if isinstance(d, dict) and d.get("id")]
+        # Errors with at least one usable device = partial answer: keep them.
+        if "errors" in response and not devices:
+            raise OctopusDevicesError("errors and no usable device")
         return devices
 
     async def get_vehicle_charging_preferences(

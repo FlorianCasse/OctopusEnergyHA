@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -81,23 +82,39 @@ def _recompute(sensor: OctopusIntelligentDispatchActiveBinarySensor) -> bool | N
     return sensor.is_on
 
 
+def _published(sensor: OctopusIntelligentDispatchActiveBinarySensor) -> str:
+    """État tel que HA le publie : unavailable prime sur on/off."""
+    sensor._update_attrs()
+    if not sensor.available:
+        return "unavailable"
+    return "on" if sensor.is_on else "off"
+
+
+async def _refresh_at(coord, freezer: FrozenDateTimeFactory, when: str) -> None:
+    """Nouvelle réponse S3 exploitable à l'instant donné (cycle réel)."""
+    freezer.move_to(when)
+    await coord.async_refresh()
+
+
 async def test_window_edges(coordinator, freezer: FrozenDateTimeFactory) -> None:
     """
-    protects=on exactement sur start <= now < end d'une fenêtre SMART (CA2)
-    fails_when=on avant start, encore on à end, ou bornes décalées d'une seconde
+    protects=on exactement sur start <= now < end d'une fenêtre SMART, avec disponibilité (CA2)
+    fails_when=on avant start, encore on à end, bornes décalées d'une seconde, ou état publié unavailable
     no_claim=fenêtre issue d'une fixture ; le comportement réel de Kraken n'est pas vérifié
     """
-    freezer.move_to(T0)
-    await _refresh(coordinator)
+    await _refresh_at(coordinator, freezer, "2026-12-12T12:58:00+00:00")
     sensor = _sensor(coordinator)
+    await _refresh_at(coordinator, freezer, "2026-12-12T12:59:00+00:00")
     freezer.move_to("2026-12-12T12:59:59+00:00")
-    assert _recompute(sensor) is False
-    freezer.move_to("2026-12-12T13:00:00+00:00")
-    assert _recompute(sensor) is True
+    assert _published(sensor) == "off"
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:00:00+00:00")
+    assert _published(sensor) == "on"
     assert sensor.extra_state_attributes["current_start"] == "2026-12-12T13:00:00+00:00"
     assert sensor.extra_state_attributes["current_end"] == "2026-12-12T14:00:00+00:00"
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:55:00+00:00")
+    assert _published(sensor) == "on"
     freezer.move_to("2026-12-12T14:00:00+00:00")
-    assert _recompute(sensor) is False
+    assert _published(sensor) == "off"
     assert sensor.extra_state_attributes["current_start"] is None
 
 
@@ -114,16 +131,17 @@ async def test_in_progress_status_alone_never_turns_on(
         _device(state="SMART_CONTROL_IN_PROGRESS")
     ]
     coordinator.intelligent_client.get_flex_planned_dispatches.return_value = [window]
-    freezer.move_to("2026-12-12T18:00:00+00:00")
-    await _refresh(coordinator)
+    await _refresh_at(coordinator, freezer, "2026-12-12T18:00:00+00:00")
     sensor = _sensor(coordinator)
-    assert _recompute(sensor) is False
+    assert _published(sensor) == "off"
     assert sensor.extra_state_attributes["smart_control_hint"] is True
     assert sensor.extra_state_attributes["next_start"] == "2026-12-12T23:00:00+00:00"
+    await _refresh_at(coordinator, freezer, "2026-12-12T22:55:00+00:00")
     freezer.move_to("2026-12-12T23:00:00+00:00")
-    assert _recompute(sensor) is True
+    assert _published(sensor) == "on"
+    await _refresh_at(coordinator, freezer, "2026-12-12T23:55:00+00:00")
     freezer.move_to("2026-12-13T00:00:00+00:00")
-    assert _recompute(sensor) is False
+    assert _published(sensor) == "off"
 
 
 @pytest.mark.parametrize(
@@ -299,25 +317,27 @@ async def test_availability_60_minute_limit(
     coordinator, freezer: FrozenDateTimeFactory
 ) -> None:
     """
-    protects=le capteur garde son état à 59 min et devient unavailable à 61 min, quels que soient les cycles intermédiaires (CA8)
-    fails_when=la disponibilité suit last_update_success, ou ne dépend pas de l'âge de la dernière réponse exploitable
-    no_claim=l'horloge est gelée ; aucun vrai cycle de 5 min n'est attendu
+    protects=le capteur garde son état à 59 min et devient unavailable à 61 min sans nouvelle réponse S3, même quand le cycle échoue vraiment (CA8)
+    fails_when=la disponibilité dépend de last_update_success, ou ignore l'âge de la dernière réponse exploitable
+    no_claim=l'horloge est gelée ; l'évaluation est celle du rappel minute (_update_attrs)
     """
-    freezer.move_to("2026-12-12T13:00:00+00:00")
-    await _refresh(coordinator)
+    coordinator.intelligent_client.get_flex_planned_dispatches.return_value = [
+        _win("2026-12-12T13:00:00+00:00", "2026-12-12T15:00:00+00:00")
+    ]
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:00:00+00:00")
     sensor = _sensor(coordinator)
-    assert sensor.available is True
-    coordinator.intelligent_client.get_flex_planned_dispatches.side_effect = (
-        OctopusPlannedDispatchesError("errors")
+    assert _published(sensor) == "on"
+    # Cycle réellement en échec : last_update_success devient faux.
+    coordinator.intelligent_client.get_devices.side_effect = OctopusConnectionError(
+        "net"
     )
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:30:00+00:00")
+    assert coordinator.last_update_success is False
     freezer.move_to("2026-12-12T13:59:00+00:00")
-    await _refresh(coordinator)  # cycle réussi côté coordinateur, S3 en erreur
-    assert sensor.available is True
-    assert _recompute(sensor) is True
+    assert _published(sensor) == "on"
     freezer.move_to("2026-12-12T14:01:00+00:00")
-    await _refresh(coordinator)
-    assert coordinator.last_update_success is True
-    assert sensor.available is False
+    assert coordinator.last_update_success is False
+    assert _published(sensor) == "unavailable"
 
 
 async def test_unavailable_before_first_usable_answer(
@@ -390,3 +410,165 @@ async def test_platform_setup_creates_one_entity_per_device(coordinator) -> None
     assert [e.unique_id for e in added] == [f"octopus_french_{DEV}_dispatch_active"]
     assert added[0].translation_key == "dispatch_active"
     assert added[0].device_class == "running"
+
+
+# --- Erreur de lecture des appareils (bloquant 1) --------------------------------
+
+
+async def test_devices_read_error_keeps_boost_status_in_cycle(
+    coordinator, freezer: FrozenDateTimeFactory
+) -> None:
+    """
+    protects=une erreur de lecture des appareils pendant un cycle conserve statut, fenêtres et horodatage
+    fails_when=la liste vide d'erreur efface BOOSTING et rallume le capteur dans une fenêtre SMART
+    no_claim=l'erreur est simulée par OctopusDevicesError ; la forme réelle de l'erreur Kraken n'est pas vue
+    """
+    from custom_components.octopus_french.api.intelligent import OctopusDevicesError
+
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(state="BOOSTING")
+    ]
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:10:00+00:00")
+    sensor = _sensor(coordinator)
+    assert _published(sensor) == "off"
+    before = dict(coordinator.data["planned_fetched_at"])
+    coordinator.intelligent_client.get_devices.side_effect = OctopusDevicesError("e")
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:15:00+00:00")
+    assert coordinator.data["devices"][0]["status"]["currentState"] == "BOOSTING"
+    assert coordinator.data["dispatches"][DEV] == [W_13_14]
+    assert coordinator.data["planned_fetched_at"] == before
+    assert _published(sensor) == "off"
+
+
+async def test_devices_read_error_keeps_boost_status_in_device_refresh(
+    coordinator, freezer: FrozenDateTimeFactory
+) -> None:
+    """
+    protects=async_refresh_devices ne remplace pas les appareils sur erreur de lecture
+    fails_when=l'interrupteur déclenche un rafraîchissement en erreur et le capteur repasse on pendant un boost
+    no_claim=même simulation d'erreur que le cycle complet
+    """
+    from custom_components.octopus_french.api.intelligent import OctopusDevicesError
+
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(state="BOOSTING")
+    ]
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:10:00+00:00")
+    sensor = _sensor(coordinator)
+    coordinator.intelligent_client.get_devices.side_effect = OctopusDevicesError("e")
+    await coordinator.async_refresh_devices()
+    assert coordinator.data["devices"][0]["status"]["currentState"] == "BOOSTING"
+    assert _published(sensor) == "off"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"errors": [{"message": "x"}]},
+        {"errors": [{"message": "x"}], "data": {"devices": []}},
+        {"data": None},
+        {"data": {"devices": None}},
+        None,
+    ],
+)
+async def test_get_devices_error_response_raises(response) -> None:
+    """
+    protects=get_devices distingue une réponse en erreur d'une liste vide valide
+    fails_when=une réponse en erreur rend [] comme « aucun appareil »
+    no_claim=aucun appel réseau réel
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        OctopusDevicesError,
+        OctopusIntelligentApiClient,
+    )
+
+    api = MagicMock()
+    api.execute_with_auth = AsyncMock(return_value=response)
+    with pytest.raises(OctopusDevicesError):
+        await OctopusIntelligentApiClient(api).get_devices("A-TEST")
+    api.execute_with_auth.return_value = {"data": {"devices": []}}
+    assert await OctopusIntelligentApiClient(api).get_devices("A-TEST") == []
+
+
+async def test_devices_error_on_first_refresh_keeps_previous_behaviour(
+    coordinator,
+) -> None:
+    """
+    protects=au premier rafraîchissement une réponse en erreur reste « aucun appareil » (comportement antérieur, comptes sans Intelligent)
+    fails_when=le premier cycle échoue sur un compte sans appareil
+    no_claim=ne dit pas si Kraken répond en erreur pour un compte sans Intelligent
+    """
+    from custom_components.octopus_french.api.intelligent import OctopusDevicesError
+
+    coordinator.intelligent_client.get_devices.side_effect = OctopusDevicesError("e")
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+    assert coordinator.data["devices"] == []
+
+
+# --- Réponse S3 illisible, vrai execute_with_auth (bloquant 2) -------------------
+
+
+class _Resp:
+    status = 200
+    headers: ClassVar[dict[str, str]] = {}
+
+    def __init__(self, body: Any) -> None:
+        self._body = body
+
+    async def __aenter__(self) -> _Resp:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+    async def text(self) -> str:
+        return ""
+
+    async def json(self) -> Any:
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+@pytest.mark.parametrize(
+    "bad_body",
+    [None, ["not", "an", "object"], json.JSONDecodeError("trunc", "{", 1)],
+    ids=["json-null", "json-list", "truncated-json"],
+)
+async def test_unreadable_s3_response_is_isolated_per_device(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, bad_body
+) -> None:
+    """
+    protects=une réponse S3 illisible d'un appareil n'empêche pas la mise à jour de l'autre (section 4.2)
+    fails_when=TypeError ou JSONDecodeError sort de la frontière S3 et fait échouer le cycle de tous les appareils
+    no_claim=transport HTTP simulé (session.post) ; le vrai execute_with_auth est utilisé
+    """
+    from custom_components.octopus_french.octopus_french import OctopusFrenchApiClient
+
+    good = _win("2026-12-12T15:00:00+00:00", "2026-12-12T16:00:00+00:00")
+
+    def post(url, json=None, **_kw):
+        query, variables = json["query"], json["variables"]
+        if "query devices" in query:
+            return _Resp({"data": {"devices": [_device(DEV), _device(DEV2)]}})
+        if "vehicleChargingPreferences" in query:
+            return _Resp({"data": {"vehicleChargingPreferences": {}}})
+        if variables["deviceId"] == DEV2:
+            return _Resp(bad_body)
+        return _Resp({"data": {"flexPlannedDispatches": [good]}})
+
+    session = MagicMock()
+    session.post = MagicMock(side_effect=post)
+    api = OctopusFrenchApiClient("user@example.fr", "pw", session)
+    api.token_manager = MagicMock(is_valid=True, token="t")
+    api.async_should_skip_cycle = AsyncMock(return_value=False)
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    coord = OctopusIntelligentDataUpdateCoordinator(hass, api, "A-TEST", entry)
+    freezer.move_to(T0)
+    await coord.async_refresh()
+    assert coord.last_update_success is True
+    assert coord.data["dispatches"][DEV] == [good]
+    assert coord.data["dispatches"][DEV2] == []
+    assert DEV2 not in coord.data["planned_fetched_at"]

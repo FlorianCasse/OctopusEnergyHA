@@ -2,8 +2,14 @@
 
 from typing import TYPE_CHECKING, Any
 
+from ..octopus_french import (
+    OctopusAuthError,
+    OctopusBlockedError,
+    OctopusConnectionError,
+)
+
 if TYPE_CHECKING:
-    from octopus_french.octopus_french import OctopusFrenchApiClient
+    from ..octopus_french import OctopusFrenchApiClient
 
 MUTATION_TRIGGER_BOOST_CHARGE = """
 mutation updateBoostCharge($deviceId: String!) {
@@ -76,6 +82,8 @@ query flexPlannedDispatches($deviceId: String!) {
   flexPlannedDispatches(deviceId: $deviceId) {
     start
     end
+    type
+    energyAddedKwh
   }
 }
 """
@@ -103,6 +111,23 @@ mutation setDevicePreferences($deviceId: ID!, $time: Time!, $max: Decimal!) {
   }
 }
 """
+
+
+class OctopusPlannedDispatchesError(Exception):
+    """Raised when a flexPlannedDispatches response cannot be used.
+
+    A usable response has no ``errors`` key and a list (possibly empty) under
+    ``data.flexPlannedDispatches``. Anything else must not be read as "no
+    dispatch", otherwise an API hiccup would look like an empty schedule.
+    """
+
+
+class OctopusDevicesError(Exception):
+    """Raised when the devices response cannot be read.
+
+    A valid empty list means "no device"; an error response must never be
+    mistaken for it, or the last known device status would be lost.
+    """
 
 
 class OctopusIntelligentApiClient:
@@ -166,7 +191,17 @@ class OctopusIntelligentApiClient:
         response = await self.api_client.execute_with_auth(
             QUERY_DEVICES, {"accountNumber": account_number}
         )
-        return (response.get("data") or {}).get("devices", []) if response else []
+        if not isinstance(response, dict):
+            raise OctopusDevicesError("devices response is missing")
+        data = response.get("data")
+        raw = data.get("devices") if isinstance(data, dict) else None
+        if not isinstance(raw, list):
+            raise OctopusDevicesError("devices missing or not a list")
+        devices = [d for d in raw if isinstance(d, dict) and d.get("id")]
+        # Errors with at least one usable device = partial answer: keep them.
+        if "errors" in response and not devices:
+            raise OctopusDevicesError("errors and no usable device")
+        return devices
 
     async def get_vehicle_charging_preferences(
         self, account_number: str
@@ -182,15 +217,33 @@ class OctopusIntelligentApiClient:
         )
 
     async def get_flex_planned_dispatches(self, device_id: str) -> list[dict[str, Any]]:
-        """Get planned flex dispatch windows for a device."""
-        response = await self.api_client.execute_with_auth(
-            QUERY_FLEX_PLANNED_DISPATCHES, {"deviceId": device_id}
-        )
-        return (
-            (response.get("data") or {}).get("flexPlannedDispatches", [])
-            if response
-            else []
-        )
+        """Get planned flex dispatch windows for a device.
+
+        Raises OctopusPlannedDispatchesError when the response is not usable
+        (``errors`` key, missing ``data``, null or non-list field).
+        """
+        try:
+            response = await self.api_client.execute_with_auth(
+                QUERY_FLEX_PLANNED_DISPATCHES, {"deviceId": device_id}
+            )
+        except (OctopusAuthError, OctopusBlockedError):
+            raise
+        except (OctopusConnectionError, RuntimeError, ValueError, TypeError) as err:
+            raise OctopusPlannedDispatchesError(
+                f"planned dispatches unreadable: {err}"
+            ) from err
+        if not isinstance(response, dict):
+            raise OctopusPlannedDispatchesError("empty response")
+        if "errors" in response:
+            raise OctopusPlannedDispatchesError("response contains GraphQL errors")
+        data = response.get("data")
+        windows = data.get("flexPlannedDispatches") if isinstance(data, dict) else None
+        if not isinstance(windows, list):
+            raise OctopusPlannedDispatchesError(
+                "flexPlannedDispatches missing or not a list"
+            )
+        # The schema declares nullable items ([SmartFlexDispatch]): drop them here.
+        return [window for window in windows if isinstance(window, dict)]
 
     async def _send_device_preferences(
         self, device_id: str, target_time: str, target_soc: int

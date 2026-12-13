@@ -1,3 +1,17 @@
+## [4.5.0] - 2026-12-13
+
+### ✨ Nouveauté — Intelligent Octopus : capteur « Smart-charge en cours »
+
+Un nouveau capteur binaire **Smart-charge en cours** (un par véhicule) est `on` tant qu'une fenêtre de recharge **pilotée** (`SMART`) annoncée par Octopus couvre l'instant présent. Le statut `SMART_CONTROL_IN_PROGRESS` seul ne l'allume jamais (Octopus l'emploie aussi pour une recharge simplement programmée) : il est exposé dans l'attribut `smart_control_hint`. Une recharge rapide (`BOOSTING`, fenêtre `BOOST`), un essai (`TEST`) ou une suspension du contrôle intelligent le laissent à `off`. Attributs : `current_start`, `current_end`, `next_start`, `smart_control_hint`, `is_suspended`, `planned_fetched_at`.
+
+Limite assumée : un dispatch lancé sans avoir été annoncé n'est pas détecté en temps réel.
+
+### 🔧 Amélioration — Fenêtres planifiées enrichies et mémorisées
+
+- La requête `flexPlannedDispatches` demande aussi `type` et `energyAddedKwh` ; `dispatches_json` du capteur « Fenêtres de charge » expose `type` et `energy_added_kwh` (les clés existantes ne changent pas).
+- Une réponse en erreur (`errors`, `data` absent, champ `null`) n'est plus lue comme « aucune fenêtre » : les fenêtres précédentes du véhicule sont conservées et le cycle de rafraîchissement n'échoue pas pour cette raison. Seule une réponse exploitable, y compris une liste vide, les remplace.
+- Le capteur binaire devient `unavailable` quand la dernière réponse exploitable date de plus de 60 min (ou n'existe pas encore depuis le démarrage).
+
 ## [4.4.0] - 2026-12-09
 
 ### 🐛 Correction — API bloquée par CloudFront/WAF (HTTP 403, issues [#105](https://github.com/domodom30/ha-octopus-french/issues/105), [#106](https://github.com/domodom30/ha-octopus-french/issues/106))

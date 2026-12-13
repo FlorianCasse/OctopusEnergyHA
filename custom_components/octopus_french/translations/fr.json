@@ -1422,6 +1422,9 @@
       }
     },
     "binary_sensor": {
+      "dispatch_active": {
+        "name": "Smart-charge en cours"
+      },
       "hc_active": {
         "name": "Heures creuses actives",
         "state_attributes": {

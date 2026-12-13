@@ -1422,6 +1422,9 @@
       }
     },
     "binary_sensor": {
+      "dispatch_active": {
+        "name": "Smart charge in progress"
+      },
       "hc_active": {
         "name": "Off-peak hours active",
         "state_attributes": {

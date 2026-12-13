@@ -582,7 +582,17 @@ class OctopusFrenchApiClient:
                     timeout=aiohttp.ClientTimeout(total=30),
                 ) as response:
                     if response.status == 200:
-                        return await response.json()
+                        try:
+                            payload_json = await response.json()
+                        except ValueError as err:
+                            raise OctopusConnectionError(
+                                "GraphQL response is not valid JSON"
+                            ) from err
+                        if not isinstance(payload_json, dict):
+                            raise OctopusConnectionError(
+                                "GraphQL response is not a JSON object"
+                            )
+                        return payload_json
                     body = (await response.text())[:500]
                     _LOGGER.warning(
                         "GraphQL endpoint returned HTTP %s (attempt %s/%s): %s",
@@ -693,21 +703,32 @@ class OctopusFrenchApiClient:
         return False
 
     @staticmethod
+    def _error_items(result: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return the well-formed entries of ``errors`` (a malformed one is skipped)."""
+        errors = result.get("errors")
+        if not isinstance(errors, list):
+            return []
+        return [error for error in errors if isinstance(error, dict)]
+
+    @staticmethod
     def _extract_error_messages(result: dict[str, Any]) -> list[str]:
         """Extract human-readable error messages from a GraphQL response."""
         return [
-            error.get("message") or "Unknown error"
-            for error in result.get("errors", [])
+            str(error.get("message") or "Unknown error")
+            for error in OctopusFrenchApiClient._error_items(result)
         ]
 
     @staticmethod
     def _is_rate_limited(result: dict[str, Any]) -> bool:
         """Check whether a GraphQL response signals the Kraken rate limit."""
-        for error in result.get("errors", []):
-            extensions = error.get("extensions") or {}
-            if extensions.get("errorCode") == RATE_LIMIT_ERROR_CODE:
+        for error in OctopusFrenchApiClient._error_items(result):
+            extensions = error.get("extensions")
+            if (
+                isinstance(extensions, dict)
+                and extensions.get("errorCode") == RATE_LIMIT_ERROR_CODE
+            ):
                 return True
-            if "too many requests" in (error.get("message") or "").lower():
+            if "too many requests" in str(error.get("message") or "").lower():
                 return True
         return False
 

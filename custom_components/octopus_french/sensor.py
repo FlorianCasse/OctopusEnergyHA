@@ -559,6 +559,14 @@ class OctopusIntelligentPlannedDispatchesSensor(
             return timestamp
         return dt_util.as_local(dt).strftime("%d/%m %H:%M")
 
+    @staticmethod
+    def _energy_kwh(value: Any) -> float | None:
+        """Decimal values come as strings; None when absent or unparsable."""
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
     def _calculate_duration(self, dispatch: dict) -> int | None:
         try:
             start_dt = dt_util.parse_datetime(dispatch.get("start") or "")
@@ -601,6 +609,8 @@ class OctopusIntelligentPlannedDispatchesSensor(
                 "start_local": self._format_dispatch(d.get("start")),
                 "end_local": self._format_dispatch(d.get("end")),
                 "duration_minutes": self._calculate_duration(d),
+                "type": d.get("type"),
+                "energy_added_kwh": self._energy_kwh(d.get("energyAddedKwh")),
             }
             for d in dispatches
         ]

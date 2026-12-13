@@ -229,3 +229,96 @@ async def test_update_smart_control_empty_response(intelligent_client, mock_api_
     mock_api_client.execute_with_auth.return_value = None
 
     assert await intelligent_client.unsuspend_smart_control("abc-123") is False
+
+
+# --- Lot 1 : S3 enrichi et réponse exploitable -----------------------------------
+
+
+def _fixture(name):
+    import json
+    from pathlib import Path
+
+    return json.loads((Path(__file__).parent / "fixtures" / name).read_text())
+
+
+def test_flex_planned_query_requests_type_and_energy():
+    """
+    protects=la requête S3 demande type et energyAddedKwh (CA1)
+    fails_when=la requête ne demande que start/end : le type SMART/BOOST/TEST reste inconnu
+    no_claim=ne prouve pas que ces champs sont activés sur le compte (KT-CT-1113 possible)
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        QUERY_FLEX_PLANNED_DISPATCHES,
+    )
+
+    assert "type" in QUERY_FLEX_PLANNED_DISPATCHES
+    assert "energyAddedKwh" in QUERY_FLEX_PLANNED_DISPATCHES
+
+
+@pytest.mark.asyncio
+async def test_flex_planned_returns_fixture_windows(
+    intelligent_client, mock_api_client
+):
+    """
+    protects=une réponse exploitable rend les fenêtres telles quelles, type compris
+    fails_when=le client filtre ou perd type/energyAddedKwh
+    no_claim=fixture construite d'après le schéma public, pas une réponse réelle
+    """
+    mock_api_client.execute_with_auth.return_value = _fixture(
+        "flex_planned_dispatches.json"
+    )
+    result = await intelligent_client.get_flex_planned_dispatches("dev-1")
+    assert [w["type"] for w in result] == ["SMART", "BOOST", "TEST"]
+    assert result[0]["energyAddedKwh"] == "4.5"
+
+
+@pytest.mark.asyncio
+async def test_flex_planned_empty_list_is_usable(intelligent_client, mock_api_client):
+    """
+    protects=une liste vide réelle reste une réponse exploitable
+    fails_when=une liste vide est confondue avec une erreur
+    no_claim=aucun appel réseau réel
+    """
+    mock_api_client.execute_with_auth.return_value = {
+        "data": {"flexPlannedDispatches": []}
+    }
+    assert await intelligent_client.get_flex_planned_dispatches("dev-1") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"errors": [{"message": "boom"}], "data": {"flexPlannedDispatches": []}},
+        {"errors": [{"message": "boom"}]},
+        {"data": None},
+        {"data": {"flexPlannedDispatches": None}},
+        {"data": {}},
+        {"data": {"flexPlannedDispatches": {"start": "x"}}},
+        None,
+    ],
+    ids=[
+        "errors+data",
+        "errors",
+        "data-null",
+        "field-null",
+        "field-absent",
+        "not-list",
+        "none",
+    ],
+)
+async def test_flex_planned_unusable_response_raises(
+    intelligent_client, mock_api_client, response
+):
+    """
+    protects=une réponse inexploitable lève au lieu de rendre [] (section 4.2)
+    fails_when=une erreur GraphQL ou un champ null est lu comme « aucune fenêtre »
+    no_claim=ne couvre pas les exceptions réseau, traitées par le coordinateur
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        OctopusPlannedDispatchesError,
+    )
+
+    mock_api_client.execute_with_auth.return_value = response
+    with pytest.raises(OctopusPlannedDispatchesError):
+        await intelligent_client.get_flex_planned_dispatches("dev-1")

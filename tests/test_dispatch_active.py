@@ -572,3 +572,43 @@ async def test_unreadable_s3_response_is_isolated_per_device(
     assert coord.data["dispatches"][DEV] == [good]
     assert coord.data["dispatches"][DEV2] == []
     assert DEV2 not in coord.data["planned_fetched_at"]
+
+
+# --- Revue tour 2, point 1 : éléments nuls dans la liste S3 ----------------------
+
+
+async def test_null_window_in_s3_list_is_dropped(
+    coordinator, freezer: FrozenDateTimeFactory
+) -> None:
+    """
+    protects=[null, fenêtre SMART en cours] reste exploitable : binaire on et capteur planifié à 1 fenêtre
+    fails_when=le None mémorisé fait lever .get() dans le capteur binaire ou le capteur planifié
+    no_claim=la nullabilité des éléments vient du schéma public, pas d'une réponse observée
+    """
+    coordinator.intelligent_client.get_flex_planned_dispatches.return_value = [
+        None,
+        W_13_14,
+    ]
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:30:00+00:00")
+    sensor = _sensor(coordinator)
+    assert _published(sensor) == "on"
+    planned = OctopusIntelligentPlannedDispatchesSensor(coordinator, DEV, "V")
+    assert planned.extra_state_attributes["count"] == 1
+
+
+async def test_null_window_filtered_by_real_s3_client() -> None:
+    """
+    protects=get_flex_planned_dispatches filtre les éléments nuls avant mémorisation
+    fails_when=la liste rendue contient None
+    no_claim=aucun appel réseau réel
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        OctopusIntelligentApiClient,
+    )
+
+    api = MagicMock()
+    api.execute_with_auth = AsyncMock(
+        return_value={"data": {"flexPlannedDispatches": [None, W_13_14, "x"]}}
+    )
+    result = await OctopusIntelligentApiClient(api).get_flex_planned_dispatches("d")
+    assert result == [W_13_14]

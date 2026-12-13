@@ -238,7 +238,8 @@ class OctopusIntelligentApiClient:
             raise OctopusPlannedDispatchesError(
                 "flexPlannedDispatches missing or not a list"
             )
-        return windows
+        # The schema declares nullable items ([SmartFlexDispatch]): drop them here.
+        return [window for window in windows if isinstance(window, dict)]
 
     async def _send_device_preferences(
         self, device_id: str, target_time: str, target_soc: int

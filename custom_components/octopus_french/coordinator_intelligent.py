@@ -132,7 +132,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 "Planned dispatches not refreshed, keeping previous windows: %s", err
             )
             return
-        self._windows[device_id] = windows
+        self._windows[device_id] = [w for w in windows if isinstance(w, dict)]
         self._planned_fetched_at[device_id] = dt_util.utcnow()
 
     async def async_refresh_devices(self) -> None:

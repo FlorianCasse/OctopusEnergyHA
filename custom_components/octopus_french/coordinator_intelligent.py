@@ -257,11 +257,24 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             self._collection_saw_400 = False
             try:
                 for device_id in device_ids:
-                    await self._collect_device(
-                        device_id,
-                        now,
-                        len(device_ids) == 1 and self._devices_complete,
-                    )
+                    try:
+                        await self._collect_device(
+                            device_id,
+                            now,
+                            len(device_ids) == 1 and self._devices_complete,
+                        )
+                    except (
+                        OctopusHistoryError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        AttributeError,
+                    ) as err:
+                        # Device-specific: the other devices are still collected.
+                        # Network, quota and WAF errors still stop the whole pass.
+                        _LOGGER.warning(
+                            "Smart-charge history unusable for one device: %s", err
+                        )
             finally:
                 self._count_bad_requests()
                 self.history.purge(now)

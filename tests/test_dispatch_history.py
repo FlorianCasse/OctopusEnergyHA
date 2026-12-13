@@ -1018,3 +1018,49 @@ async def test_force_update_service_goes_through_manual_refresh(
     await hass.services.async_call(DOMAIN, "force_update", blocking=True)
     manual.assert_awaited_once()
     coordinator.async_request_refresh.assert_not_called()
+
+
+async def test_device_specific_error_does_not_starve_the_other_device(
+    coordinator, freezer
+) -> None:
+    """
+    protects=une réponse S2 inexploitable pour A n'empêche pas la collecte de B, à chaque créneau
+    fails_when=l'exception de A sort de la boucle avant B : B ne reçoit jamais d'historique
+    no_claim=deux appareils simulés ; les pannes globales (réseau, quota) arrêtent toujours la passe
+    """
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(DEV),
+        _device(DEV2),
+    ]
+
+    async def page(account, device_id, *args, **kwargs):
+        if device_id == DEV:
+            raise OctopusHistoryError("chargingSessions missing")
+        return _page([_node(T0 - timedelta(hours=3))])
+
+    coordinator.intelligent_client.get_charging_sessions_page.side_effect = page
+    for minutes in (0, 31, 31):
+        await _cycle(coordinator, freezer, minutes)
+        assert coordinator.history.meta(DEV2)["history_source"] == "charging_sessions"
+    assert coordinator.history.totals(DEV2)["smart_kwh"] == 5.0
+    assert "history_source" not in coordinator.history.meta(DEV)
+    assert coordinator.last_update_success is True
+
+
+async def test_global_quota_error_still_stops_the_whole_pass(
+    coordinator, freezer
+) -> None:
+    """
+    protects=une erreur de quota sur A arrête la passe (pause globale respectée), B n'est pas appelé
+    fails_when=l'isolation par appareil contourne la pause quota
+    no_claim=429 simulé par OctopusRateLimitError
+    """
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(DEV),
+        _device(DEV2),
+    ]
+    coordinator.intelligent_client.get_charging_sessions_page.side_effect = (
+        OctopusRateLimitError("429")
+    )
+    await _cycle(coordinator, freezer)
+    assert _s2_calls(coordinator) == 1

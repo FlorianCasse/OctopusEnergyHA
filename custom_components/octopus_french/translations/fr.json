@@ -1383,6 +1383,15 @@
       "planned_dispatches": {
         "name": "Fenêtres de charge"
       },
+      "completed_dispatches": {
+        "name": "Smart-charges terminées"
+      },
+      "smart_charge_energy": {
+        "name": "Énergie smart-charge"
+      },
+      "smart_charge_energy_outside_hc": {
+        "name": "Énergie smart-charge hors HC"
+      },
       "credit_balance": {
         "name": "Solde cagnotte",
         "state_attributes": {

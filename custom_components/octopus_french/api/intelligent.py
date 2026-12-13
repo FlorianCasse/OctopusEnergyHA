@@ -88,6 +88,62 @@ query flexPlannedDispatches($deviceId: String!) {
 }
 """
 
+_CHARGING_SESSION_SELECTION = """
+        pageInfo { hasNextPage endCursor }
+        edges {
+          node {
+            start
+            end
+            stateOfChargeChange
+            stateOfChargeFinal
+            energyAdded { value unit }
+            cost { amountAsMinorUnits currencyDetails { iso4217CurrencyCode } }
+            ... on SmartFlexChargingSession {
+              type
+              dispatches { start end type energyAddedKwh }
+              __PROBLEMS__
+            }
+          }
+        }
+"""
+
+_PROBLEMS_SELECTION = """problems {
+                ... on SmartFlexChargingError { cause }
+                ... on SmartFlexChargingTruncation { truncationCause }
+              }"""
+
+
+def build_charging_sessions_query(include_problems: bool = True) -> str:
+    """Return the S2 query; the reduced form drops ``problems`` (complexity)."""
+    selection = _CHARGING_SESSION_SELECTION.replace(
+        "__PROBLEMS__", _PROBLEMS_SELECTION if include_problems else ""
+    )
+    return f"""
+query chargingSessions($accountNumber: String!, $deviceId: String!, $after: DateTime!, $first: Int!) {{
+  devices(accountNumber: $accountNumber, deviceId: $deviceId) {{
+    id
+    ... on SmartFlexVehicle {{
+      chargingSessions(first: $first, after: $after) {{{selection}      }}
+    }}
+    ... on SmartFlexChargePoint {{
+      chargingSessions(first: $first, after: $after) {{{selection}      }}
+    }}
+  }}
+}}
+"""
+
+
+QUERY_COMPLETED_DISPATCHES = """
+query completedDispatches($accountNumber: String!) {
+  completedDispatches(accountNumber: $accountNumber) {
+    start
+    end
+    delta
+    meta { location source }
+  }
+}
+"""
+
 MUTATION_SET_DEVICE_PREFERENCES = """
 mutation setDevicePreferences($deviceId: ID!, $time: Time!, $max: Decimal!) {
   setDevicePreferences(input: {
@@ -122,12 +178,96 @@ class OctopusPlannedDispatchesError(Exception):
     """
 
 
+class DeviceList(list):
+    """Devices list that remembers whether the answer was complete.
+
+    ``complete`` is False when the response carried ``errors`` or malformed
+    entries: the usable devices still serve the lot 1 entities, but the list
+    cannot be trusted to confirm how many devices the account has.
+    """
+
+    complete: bool = True
+
+
 class OctopusDevicesError(Exception):
     """Raised when the devices response cannot be read.
 
     A valid empty list means "no device"; an error response must never be
     mistaken for it, or the last known device status would be lost.
     """
+
+
+class OctopusHistoryError(Exception):
+    """Raised when a S2/S1 history response cannot be used."""
+
+
+class OctopusHistoryFieldDisabledError(OctopusHistoryError):
+    """The field is disabled (KT-CT-1113) or rejected by schema validation."""
+
+
+class OctopusHistoryComplexityError(OctopusHistoryError):
+    """The query is too complex (KT-CT-1188)."""
+
+
+class OctopusHistoryBadRequestError(OctopusHistoryError):
+    """HTTP 400 without a qualifying GraphQL error code."""
+
+
+_VALIDATION_MARKERS = (
+    "cannot query field",
+    "unknown type",
+    "unknown argument",
+    "unknown fragment",
+    "unknown directive",
+)
+
+
+def _check_history_errors(response: dict[str, Any]) -> None:
+    """Raise the dedicated exception when ``errors`` is present (shape validated)."""
+    if "errors" not in response:
+        return
+    errors = response.get("errors")
+    items = (
+        [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+    )
+    codes: set[str] = set()
+    messages: list[str] = []
+    for error in items:
+        extensions = error.get("extensions")
+        if isinstance(extensions, dict) and isinstance(
+            extensions.get("errorCode"), str
+        ):
+            codes.add(extensions["errorCode"])
+        messages.append(str(error.get("message") or ""))
+    if "KT-CT-1113" in codes or any(
+        marker in message.lower()
+        for message in messages
+        for marker in _VALIDATION_MARKERS
+    ):
+        raise OctopusHistoryFieldDisabledError("; ".join(sorted(codes)) or "validation")
+    if "KT-CT-1188" in codes:
+        raise OctopusHistoryComplexityError("KT-CT-1188")
+    raise OctopusHistoryError(
+        "history response contains errors: " + (", ".join(sorted(codes)) or "unknown")
+    )
+
+
+async def _execute_history(
+    api_client: Any, query: str, variables: dict[str, Any]
+) -> dict[str, Any]:
+    """Run a history query; map HTTP 400, errors and unreadable bodies."""
+    try:
+        response = await api_client.execute_with_auth(query, variables)
+    except (OctopusAuthError, OctopusBlockedError):
+        raise
+    except OctopusConnectionError as err:
+        if type(err) is OctopusConnectionError and "HTTP 400" in str(err):
+            raise OctopusHistoryBadRequestError(str(err)) from err
+        raise
+    if not isinstance(response, dict):
+        raise OctopusHistoryError("history response is not an object")
+    _check_history_errors(response)
+    return response
 
 
 class OctopusIntelligentApiClient:
@@ -197,10 +337,11 @@ class OctopusIntelligentApiClient:
         raw = data.get("devices") if isinstance(data, dict) else None
         if not isinstance(raw, list):
             raise OctopusDevicesError("devices missing or not a list")
-        devices = [d for d in raw if isinstance(d, dict) and d.get("id")]
+        devices = DeviceList(d for d in raw if isinstance(d, dict) and d.get("id"))
         # Errors with at least one usable device = partial answer: keep them.
         if "errors" in response and not devices:
             raise OctopusDevicesError("errors and no usable device")
+        devices.complete = "errors" not in response and len(devices) == len(raw)
         return devices
 
     async def get_vehicle_charging_preferences(
@@ -244,6 +385,80 @@ class OctopusIntelligentApiClient:
             )
         # The schema declares nullable items ([SmartFlexDispatch]): drop them here.
         return [window for window in windows if isinstance(window, dict)]
+
+    async def get_charging_sessions_page(
+        self,
+        account_number: str,
+        device_id: str,
+        after: str,
+        first: int,
+        include_problems: bool = True,
+    ) -> dict[str, Any]:
+        """Return one S2 page: ``nodes``, ``has_next_page``, ``end_cursor``.
+
+        Raises OctopusHistoryError (or a subclass) when the answer is unusable;
+        nothing is ever invented from a partial or malformed response.
+        """
+        response = await _execute_history(
+            self.api_client,
+            build_charging_sessions_query(include_problems),
+            {
+                "accountNumber": account_number,
+                "deviceId": device_id,
+                "after": after,
+                "first": first,
+            },
+        )
+        data = response.get("data")
+        devices = data.get("devices") if isinstance(data, dict) else None
+        if not isinstance(devices, list):
+            raise OctopusHistoryError("devices missing or not a list")
+        connection = next(
+            (
+                device["chargingSessions"]
+                for device in devices
+                if isinstance(device, dict)
+                and device.get("id") == device_id
+                and isinstance(device.get("chargingSessions"), dict)
+            ),
+            None,
+        )
+        if connection is None:
+            raise OctopusHistoryError("chargingSessions missing for this device")
+        edges = connection.get("edges")
+        if not isinstance(edges, list):
+            raise OctopusHistoryError("edges missing or not a list")
+        page_info = connection.get("pageInfo")
+        if not isinstance(page_info, dict):
+            raise OctopusHistoryError("pageInfo missing")
+        has_next = page_info.get("hasNextPage")
+        if not isinstance(has_next, bool):
+            raise OctopusHistoryError("pageInfo.hasNextPage is not a boolean")
+        cursor = page_info.get("endCursor")
+        return {
+            "nodes": [
+                edge["node"]
+                for edge in edges
+                if isinstance(edge, dict) and isinstance(edge.get("node"), dict)
+            ],
+            "has_next_page": has_next,
+            "end_cursor": cursor if isinstance(cursor, str) and cursor else None,
+        }
+
+    async def get_completed_dispatches(
+        self, account_number: str
+    ) -> list[dict[str, Any]]:
+        """Return the S1 completed dispatches (account level, ~12 h)."""
+        response = await _execute_history(
+            self.api_client,
+            QUERY_COMPLETED_DISPATCHES,
+            {"accountNumber": account_number},
+        )
+        data = response.get("data")
+        items = data.get("completedDispatches") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise OctopusHistoryError("completedDispatches missing or not a list")
+        return [item for item in items if isinstance(item, dict)]
 
     async def _send_device_preferences(
         self, device_id: str, target_time: str, target_soc: int

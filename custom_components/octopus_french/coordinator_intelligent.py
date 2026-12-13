@@ -380,14 +380,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         """Fold the history into the credit estimate; never fails the cycle."""
         now = dt_util.utcnow()
         try:
-            if collected is True:
-                paths = [r[0] for r in self._collection_results.values()]
-                ok = any(p.startswith("s2") or p == "s1" for p in paths)
-                self.credit.note_collection(
-                    now,
-                    ok,
-                    via_s1_only=ok and not any(p.startswith("s2") for p in paths),
-                )
+            # update() first: "late balance" needs the previous cycle's collection.
             self.credit.update(
                 list(self.history.data["sessions"].values()),
                 now,
@@ -395,6 +388,20 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 self._tariff_rates(),
                 self._pot_balance(),
             )
+            if collected is True:
+                # Success = the source really delivered: S1, or S2 without error.
+                # An S2 attempt that failed (e.g. complexity, retried reduced next
+                # slot) leaves its "s2_*" path but with a failure: not a success.
+                results = [
+                    r for r in self._collection_results.values() if r[0] != "none"
+                ]
+                ok = bool(results) and all(
+                    r[0] == "s1" or (r[0].startswith("s2") and r[1] is None)
+                    for r in results
+                )
+                self.credit.note_collection(
+                    now, ok, via_s1_only=ok and all(r[0] == "s1" for r in results)
+                )
             await self.credit.async_save()
         except (ValueError, TypeError, KeyError, AttributeError, OSError) as err:
             _LOGGER.warning("Credit estimate not updated: %s", err)

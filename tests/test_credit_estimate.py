@@ -14,6 +14,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.octopus_french.api.intelligent import (
+    OctopusHistoryComplexityError,
+    OctopusHistoryError,
+)
 from custom_components.octopus_french.const import DOMAIN
 from custom_components.octopus_french.coordinator_intelligent import (
     OctopusIntelligentDataUpdateCoordinator,
@@ -357,3 +361,168 @@ async def test_credit_failure_never_fails_the_cycle(coordinator) -> None:
     coordinator.credit.update = boom  # type: ignore[method-assign]
     await coordinator.async_refresh()
     assert coordinator.last_update_success is True
+
+
+# -- tour 1 de review ---------------------------------------------------------
+
+
+def test_first_run_after_the_13th_counts_the_13th_not_the_12th(
+    credit: CreditEstimate,
+) -> None:
+    """
+    protects=(B1) installation le 14 : les sessions déjà observées du 13 comptent, celles du 12 non ; cumul_depuis reste 2026-12-13
+    fails_when=la borne glisse à la date de démarrage et ignore le 13
+    no_claim=le Store de l'historique contient déjà les sessions au démarrage
+    """
+    day14 = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+    old = _session("2026-12-12T10:00:00Z", "2026-12-12T11:00:00Z", 9.0)
+    _fold(credit, [old, *DAY], now=day14)
+    assert credit.attributes(day14)["kwh"] == 13.64
+    assert credit.attributes(day14)["cumul_depuis"] == "2026-12-13"
+
+
+def test_late_correction_after_archiving(credit: CreditEstimate) -> None:
+    """
+    protects=une session encore dans l'historique reste corrigeable (BOOST tardif) après le mois précédent ; sortie de l'historique = archivée sans doubler
+    fails_when=le crédit global garde une session requalifiée BOOST, ou compte deux fois une session archivée
+    no_claim=l'archive ne garde que kWh et nombre de sessions
+    """
+    dec = _session("2026-12-13T01:00:00Z", "2026-12-13T02:00:00Z", 10.0)
+    _fold(credit, [dec])
+    feb = datetime(2027, 2, 5, 12, tzinfo=UTC)
+    _fold(credit, [dec], now=feb)
+    assert credit.attributes(feb)["credit_estime_cumul_depuis_debut_eur"] == 0.8
+    boost = {**dec, "type": "BOOST", "source": "charging_sessions"}
+    _fold(credit, [boost], now=feb)
+    assert credit.attributes(feb)["credit_estime_cumul_depuis_debut_eur"] == 0.0
+    smart = {**boost, "type": "SMART"}
+    _fold(credit, [smart], now=feb)
+    assert credit.attributes(feb)["credit_estime_cumul_depuis_debut_eur"] == 0.8
+    _fold(credit, [], now=feb)  # sortie de l'historique : archivée une fois
+    assert credit.attributes(feb)["credit_estime_cumul_depuis_debut_eur"] == 0.8
+    _fold(credit, [], now=feb + timedelta(hours=1))
+    assert credit.attributes(feb)["credit_estime_cumul_depuis_debut_eur"] == 0.8
+
+
+def test_mode_b_is_none_when_the_schedule_disappears(credit: CreditEstimate) -> None:
+    """
+    protects=planning HC disparu avec tarifs présents : variante B None (pas de prorata périmé), plat intact ; retour du planning = variante recalculée
+    fails_when=la fraction HP précédente est réutilisée
+    no_claim=les tarifs restent disponibles pendant la transition
+    """
+    _fold(credit, DAY)
+    assert credit.attributes(NOW)["variante_mode_b_eur"] == 1.06
+    _fold(credit, DAY, schedule=None)
+    attrs = credit.attributes(NOW)
+    assert attrs["variante_mode_b_eur"] is None
+    assert attrs["kwh_hp"] is None
+    assert credit.native_value(NOW) == 1.09
+    _fold(credit, DAY)
+    assert credit.attributes(NOW)["variante_mode_b_eur"] == 1.06
+
+
+def test_late_balance_only_after_an_earlier_collection(credit: CreditEstimate) -> None:
+    """
+    protects=solde de départ marqué tardif seulement si une collecte antérieure au cycle courant existe
+    fails_when=un solde disponible dès le premier cycle réussi est marqué tardif
+    no_claim=l'ordre update puis note_collection est celui du coordinateur
+    """
+    _fold(credit, DAY)  # premier cycle : solde disponible
+    credit.note_collection(NOW, True)
+    assert credit.attributes(NOW)["solde_cagnotte_debut_cumul_tardif"] is False
+    other = CreditEstimate(credit._store.hass, "late")
+    _fold(other, DAY, balance=None)
+    other.note_collection(NOW, True)
+    _fold(other, DAY, now=NOW + timedelta(minutes=30), balance=42.0)
+    attrs = other.attributes(NOW + timedelta(minutes=30))
+    assert attrs["solde_cagnotte_debut_cumul"] == 42.0
+    assert attrs["solde_cagnotte_debut_cumul_tardif"] is True
+
+
+def test_no_first_success_uses_tracking_start(credit: CreditEstimate) -> None:
+    """
+    protects=aucune collecte réussie pendant 13 h de suivi : drapeau levé ; première réussite via S1 après ce délai : trou daté
+    fails_when=la référence reste nulle et le drapeau faux
+    no_claim=aucun rattrapage n'est inventé
+    """
+    _fold(credit, DAY)
+    assert credit.attributes(NOW)["collecte_possible_trou"] is False
+    later = NOW + timedelta(hours=13)
+    assert credit.attributes(later)["collecte_possible_trou"] is True
+    fresh = CreditEstimate(credit._store.hass, "fresh")
+    _fold(fresh, DAY)
+    fresh.note_collection(later, True, via_s1_only=True)
+    assert fresh.attributes(later)["trou_detecte_le"] == later.isoformat()
+
+
+async def test_failed_s2_attempt_does_not_hide_a_gap(
+    hass: HomeAssistant, coordinator, freezer
+) -> None:
+    """
+    protects=(B2) 13 h d'arrêt, S2 en erreur de complexité (pas de S1) puis S2 réduite en échec et repli S1 : la date de réussite n'avance qu'au succès effectif, le trou est détecté
+    fails_when=le préfixe s2_ du chemin avance la date au premier échec et masque le trou
+    no_claim=un seul véhicule ; S1 renvoie une liste vide
+    """
+    client = coordinator.intelligent_client
+    await coordinator.async_refresh()
+    first_ok = coordinator.credit.data["last_collect_ok_at"]
+    assert first_ok is not None
+    assert (
+        coordinator.credit.attributes(dt_util.utcnow())["collecte_possible_trou"]
+        is False
+    )
+    client.get_charging_sessions_page.side_effect = OctopusHistoryComplexityError(
+        "x", ("KT-CT-1188",), ()
+    )
+    freezer.tick(timedelta(hours=13))
+    await coordinator.async_refresh()
+    assert coordinator.credit.data["last_collect_ok_at"] == first_ok
+    client.get_charging_sessions_page.side_effect = OctopusHistoryError(
+        "x", ("KT-CT-7899",), ()
+    )
+    freezer.tick(timedelta(minutes=31))
+    await coordinator.async_refresh()
+    attrs = coordinator.credit.attributes(dt_util.utcnow())
+    assert attrs["collecte_possible_trou"] is True
+    assert attrs["trou_detecte_le"] is not None
+    assert coordinator.credit.data["last_collect_ok_at"] != first_ok
+
+
+async def test_first_coordinator_cycle_balance_is_not_late(
+    hass: HomeAssistant, coordinator
+) -> None:
+    """
+    protects=premier cycle réussi avec solde disponible : solde_cagnotte_debut_cumul_tardif faux
+    fails_when=note_collection avant update marque le solde tardif
+    no_claim=solde simulé par le coordinateur principal
+    """
+    await coordinator.async_refresh()
+    attrs = coordinator.credit.attributes(dt_util.utcnow())
+    assert attrs["solde_cagnotte_debut_cumul"] == 40.0
+    assert attrs["solde_cagnotte_debut_cumul_tardif"] is False
+
+
+async def test_real_schedule_resolution_prorata(
+    hass: HomeAssistant, coordinator, freezer
+) -> None:
+    """
+    protects=le planning HC est résolu par resolve_hc_schedule (libellé compteur) et non simulé : session 06:00-08:00 locale, HC jusqu'à 07:30 -> 1,0 kWh HP sur 4 ; plages et sessions anonymisées
+    fails_when=la lecture des plages réelles est faussée ou ignorée
+    no_claim=libellé de compteur fabriqué, aucun appel API ; pas le planning du compte réel
+    """
+    del coordinator.hc_schedule  # utilise la vraie résolution
+    coordinator.main_coordinator.data["supply_points"]["electricity"] = [
+        {"prm": "P1", "offPeakLabel": "HC (23H30-7H30)"}
+    ]
+    node = _node(datetime(2026, 12, 13, 5, tzinfo=UTC), "4.0")
+    node["end"] = datetime(2026, 12, 13, 7, tzinfo=UTC).isoformat()
+    coordinator.intelligent_client.get_charging_sessions_page.return_value = {
+        "nodes": [node],
+        "has_next_page": False,
+        "end_cursor": None,
+    }
+    await coordinator.async_refresh()
+    attrs = coordinator.credit.attributes(dt_util.utcnow())
+    assert attrs["kwh"] == 4.0
+    assert attrs["kwh_hp"] == pytest.approx(1.0)
+    assert attrs["kwh_hc"] == pytest.approx(3.0)

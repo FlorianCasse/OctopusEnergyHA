@@ -92,6 +92,7 @@ class CreditEstimate:
             "balance_start_late": False,
             "records": {},
             "archive": {},
+            "tracking_started_at": None,
             "last_collect_ok_at": None,
             "gap_detected_at": None,
             "gap_month": None,
@@ -129,7 +130,10 @@ class CreditEstimate:
         """
         if not ok:
             return
-        previous = parse_utc(self.data["last_collect_ok_at"])
+        if self.data["tracking_started_at"] is None:
+            self.data["tracking_started_at"] = _iso(now)
+        # Without any earlier success, the reference is the start of the tracking.
+        previous = self._reference()
         if (
             via_s1_only
             and previous is not None
@@ -139,6 +143,12 @@ class CreditEstimate:
             self.data["gap_month"] = month_key(now)
         self.data["last_collect_ok_at"] = _iso(now)
         self._dirty = True
+
+    def _reference(self) -> datetime | None:
+        """Last successful collection, else the start of the tracking."""
+        return parse_utc(self.data["last_collect_ok_at"]) or parse_utc(
+            self.data["tracking_started_at"]
+        )
 
     def update(
         self,
@@ -152,21 +162,31 @@ class CreditEstimate:
         self.rates = rates
         self.balance = balance
         data = self.data
-        local_today = now.astimezone(LOCAL_TZ).date()
         if data["since"] is None:
-            data["since"] = max(
-                date.fromisoformat(CREDIT_ESTIMATE_START_DATE), local_today
-            ).isoformat()
+            # Fixed lower bound: sessions already observed since 13/12 count even
+            # when the integration is installed later; nothing before is caught up.
+            data["since"] = CREDIT_ESTIMATE_START_DATE
+            data["tracking_started_at"] = _iso(now)
+            self._dirty = True
+        if data["tracking_started_at"] is None:
+            data["tracking_started_at"] = _iso(now)
             self._dirty = True
         if data["balance_start"] is None and balance is not None:
             data["balance_start"] = round(balance, 2)
+            # Late = an earlier cycle had already collected (call update before
+            # note_collection within a cycle).
             data["balance_start_late"] = data["last_collect_ok_at"] is not None
             self._dirty = True
         since = date.fromisoformat(data["since"])
         records = data["records"]
         for session in sessions:
             self._fold(session, since, schedule, records)
-        self._prune(month_key(now))
+        present = {
+            session_key(s["device_id"], start)
+            for s in sessions
+            if s.get("device_id") and (start := parse_utc(s.get("start"))) is not None
+        }
+        self._prune(month_key(now), present)
 
     def _fold(
         self,
@@ -208,9 +228,10 @@ class CreditEstimate:
             if existing is None:
                 return  # no usable energy yet: nothing counted, nothing invented
             kwh = existing["kwh"]
-        fraction = existing.get("hp_fraction") if existing else None
-        if schedule is not None:
-            fraction = outside_hc_fraction(start, end, schedule)
+        # No schedule now: no HP/HC split (a stale one is never reused).
+        fraction = (
+            outside_hc_fraction(start, end, schedule) if schedule is not None else None
+        )
         record = {
             "device_id": device_id,
             "start": _iso(start),
@@ -226,21 +247,24 @@ class CreditEstimate:
             records[key] = record
             self._dirty = True
 
-    def _prune(self, current: str) -> None:
-        """Keep the current and the previous month; archive older ones."""
+    def _prune(self, current: str, present: set[str]) -> None:
+        """Archive records older than the previous month once they left the history.
+
+        A session still in the history stays correctable (a late BOOST type or
+        an energy change is applied); the archive only adds up kWh and counts.
+        """
         keep = {current, previous_month_key(current)}
         records = self.data["records"]
-        for month in sorted({r["month"] for r in records.values()} - keep):
-            if month not in self.data["archive"]:
-                summary = self._summary(month)
-                self.data["archive"][month] = {
-                    "kwh": summary["kwh"],
-                    "kwh_hp": summary["kwh_hp"],
-                    "kwh_hc": summary["kwh_hc"],
-                    "nb_sessions": summary["nb_sessions"],
-                }
-            for key in [k for k, r in records.items() if r["month"] == month]:
-                del records[key]
+        for key, record in list(records.items()):
+            if record["month"] in keep or key in present:
+                continue
+            if record["counted"]:
+                entry = self.data["archive"].setdefault(
+                    record["month"], {"kwh": 0.0, "nb_sessions": 0}
+                )
+                entry["kwh"] += record["kwh"]
+                entry["nb_sessions"] += 1
+            del records[key]
             self._dirty = True
 
     # -- read side ---------------------------------------------------------------
@@ -253,7 +277,13 @@ class CreditEstimate:
             if r["month"] == month and r["counted"]
         ]
         if not counted and month in self.data["archive"]:
-            return {**self.data["archive"][month]}
+            archived = self.data["archive"][month]
+            return {
+                "kwh": archived["kwh"],
+                "kwh_hp": None,
+                "kwh_hc": None,
+                "nb_sessions": archived["nb_sessions"],
+            }
         kwh = sum(r["kwh"] for r in counted)
         split_known = all(r["hp_fraction"] is not None for r in counted)
         kwh_hp = (
@@ -284,7 +314,7 @@ class CreditEstimate:
         """A gap was detected this month, or the last collection is too old."""
         if self.data["gap_month"] == month_key(now):
             return True
-        last = parse_utc(self.data["last_collect_ok_at"])
+        last = self._reference()
         return last is not None and now - last > timedelta(
             hours=CREDIT_ESTIMATE_S1_WINDOW_HOURS
         )

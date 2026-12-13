@@ -82,6 +82,7 @@ class CreditEstimate:
         # Not persisted: last values read from the integration (for attributes).
         self.rates: tuple[float, float] | None = None
         self.balance: float | None = None
+        self.schedule_ok = False
         self._dirty = False
 
     @staticmethod
@@ -161,6 +162,7 @@ class CreditEstimate:
         """Fold the history sessions into the estimate (idempotent)."""
         self.rates = rates
         self.balance = balance
+        self.schedule_ok = schedule is not None
         data = self.data
         if data["since"] is None:
             # Fixed lower bound: sessions already observed since 13/12 count even
@@ -199,11 +201,19 @@ class CreditEstimate:
         device_id = session.get("device_id")
         if start is None or end is None or not device_id:
             return
-        if start.astimezone(LOCAL_TZ).date() < since:
-            return  # never catch up before the first observation
         key = session_key(device_id, start)
-        if session.get("source") == SOURCE_S2:
-            # A S2 session describes the S1 records it contains: one count.
+        kwh = to_float(session.get("session_energy_kwh"))
+        if kwh is not None and kwh < 0:
+            kwh = None
+        is_s2 = session.get("source") == SOURCE_S2
+        boost = session.get("type") == "BOOST"
+        # A S2 session is authoritative once it carries an energy or is a BOOST:
+        # only then does it replace the S1 slots it contains. A S2 session without
+        # energy never erases kWh already measured by S1.
+        authoritative = is_s2 and (kwh is not None or boost)
+        if authoritative:
+            # Reconcile BEFORE the date filter: a BOOST starting before the
+            # tracking must still remove the S1 slots it covers.
             for other_key, other in list(records.items()):
                 if (
                     other_key != key
@@ -214,20 +224,28 @@ class CreditEstimate:
                 ):
                     del records[other_key]
                     self._dirty = True
-        elif any(
-            other.get("source") == SOURCE_S2
+        if start.astimezone(LOCAL_TZ).date() < since and not boost:
+            # Never catch up before the first observation. A BOOST is still kept
+            # (never counted) so it keeps masking the S1 slots it covers.
+            return
+        existing = records.get(key)
+        if not is_s2 and any(
+            other.get("authoritative")
             and other.get("device_id") == device_id
             and other["start"] <= _iso(start)
             and _iso(end) <= other["end"]
             for other in records.values()
         ):
-            return  # already described by a counted S2 session
-        kwh = to_float(session.get("session_energy_kwh"))
-        existing = records.get(key)
-        if kwh is None or kwh < 0:
+            return  # already described by an authoritative S2 session
+        if kwh is None:
             if existing is None:
-                return  # no usable energy yet: nothing counted, nothing invented
-            kwh = existing["kwh"]
+                if not boost:
+                    return  # no usable energy yet: nothing counted, nothing invented
+                kwh = 0.0
+            elif not boost:
+                return  # keep what is already counted until a usable energy arrives
+            else:
+                kwh = existing["kwh"]
         # No schedule now: no HP/HC split (a stale one is never reused).
         fraction = (
             outside_hc_fraction(start, end, schedule) if schedule is not None else None
@@ -241,7 +259,8 @@ class CreditEstimate:
             "month": month_key(start),
             "kwh": kwh,
             "hp_fraction": fraction,
-            "counted": session.get("type") != "BOOST",
+            "counted": not boost,
+            "authoritative": authoritative,
         }
         if record != existing:
             records[key] = record
@@ -285,7 +304,10 @@ class CreditEstimate:
                 "nb_sessions": archived["nb_sessions"],
             }
         kwh = sum(r["kwh"] for r in counted)
-        split_known = all(r["hp_fraction"] is not None for r in counted)
+        # No schedule: no split, even for an empty month (all([]) is True).
+        split_known = self.schedule_ok and all(
+            r["hp_fraction"] is not None for r in counted
+        )
         kwh_hp = (
             sum(r["kwh"] * r["hp_fraction"] for r in counted) if split_known else None
         )

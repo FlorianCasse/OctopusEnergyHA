@@ -163,6 +163,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         }
         self._logged_history_state: tuple[Any, ...] | None = None
         # Per-collection results keyed by device id (internal, never exposed).
+        self._collection_device_ids: list[str] = []
         self._collection_results: dict[
             str,
             tuple[
@@ -306,6 +307,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             self._handled_windows.add(key)
             del self._deadlines[key]
         device_ids = [d["id"] for d in devices if d.get("id")]
+        self._collection_device_ids = list(device_ids)
         try:
             self._collection_saw_400 = False
             self._collection_results = {}
@@ -392,15 +394,31 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 # Success = the source really delivered: S1, or S2 without error.
                 # An S2 attempt that failed (e.g. complexity, retried reduced next
                 # slot) leaves its "s2_*" path but with a failure: not a success.
-                results = [
-                    r for r in self._collection_results.values() if r[0] != "none"
-                ]
-                ok = bool(results) and all(
-                    r[0] == "s1" or (r[0].startswith("s2") and r[1] is None)
-                    for r in results
+                # Every expected vehicle must have been fully read: a device
+                # with no result (device-specific error) or path "none", an S2
+                # attempt with a failure, or an incomplete S2 (page without
+                # cursor) is partial coverage, not a success.
+                expected = self._collection_device_ids
+                results = [self._collection_results.get(d) for d in expected]
+
+                def _covered(device_id: str, result: Any) -> bool:
+                    if result is None:
+                        return False
+                    if result[0] == "s1":
+                        return True
+                    return (
+                        result[0].startswith("s2")
+                        and result[1] is None
+                        and self.history.meta(device_id).get("history_complete") is True
+                    )
+
+                ok = bool(expected) and all(
+                    _covered(d, r) for d, r in zip(expected, results, strict=True)
                 )
                 self.credit.note_collection(
-                    now, ok, via_s1_only=ok and all(r[0] == "s1" for r in results)
+                    now,
+                    ok,
+                    via_s1_only=ok and all(r[0] == "s1" for r in results if r),
                 )
             await self.credit.async_save()
         except (ValueError, TypeError, KeyError, AttributeError, OSError) as err:

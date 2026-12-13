@@ -526,3 +526,145 @@ async def test_real_schedule_resolution_prorata(
     assert attrs["kwh"] == 4.0
     assert attrs["kwh_hp"] == pytest.approx(1.0)
     assert attrs["kwh_hc"] == pytest.approx(3.0)
+
+
+# -- tour 2 de review ---------------------------------------------------------
+
+
+def test_s2_without_energy_never_erases_s1_kwh(credit: CreditEstimate) -> None:
+    """
+    protects=S1 2+3 kWh contigus ; une S2 englobante sans énergie (même début ou début plus tôt) garde 0,40 EUR ; une S2 avec énergie remplace ensuite par son total
+    fails_when=la fiche du second créneau S1 disparaît avant qu'une énergie S2 exploitable arrive
+    no_claim=l'historique absorbe le second créneau côté Store du lot 2, pas ici
+    """
+    a = _session("2026-12-13T01:00:00Z", "2026-12-13T02:00:00Z", 2.0)
+    b = _session("2026-12-13T02:00:00Z", "2026-12-13T03:00:00Z", 3.0)
+    _fold(credit, [a, b])
+    assert credit.native_value(NOW) == 0.4
+    same = _session(
+        "2026-12-13T01:00:00Z",
+        "2026-12-13T03:00:00Z",
+        None,
+        "SMART",
+        "charging_sessions",
+    )
+    _fold(credit, [same])
+    assert credit.native_value(NOW) == 0.4
+    earlier = _session(
+        "2026-12-13T00:30:00Z",
+        "2026-12-13T03:00:00Z",
+        None,
+        "SMART",
+        "charging_sessions",
+    )
+    _fold(credit, [earlier])
+    assert credit.native_value(NOW) == 0.4
+    total = {**same, "session_energy_kwh": 6.0}
+    _fold(credit, [total])
+    assert credit.native_value(NOW) == 0.48
+    _fold(credit, [total, a])  # l'ancienne S1 contenue ne se recompte pas
+    assert credit.native_value(NOW) == 0.48
+
+
+def test_boost_straddling_the_tracking_start_reconciles_s1(
+    credit: CreditEstimate,
+) -> None:
+    """
+    protects=BOOST S2 démarrant le 12 (avant le suivi) et couvrant un créneau S1 du 13 déjà crédité : le créneau est retiré, 0 EUR
+    fails_when=le filtre de date écarte le BOOST avant la réconciliation et laisse 0,24 EUR
+    no_claim=le BOOST lui-même n'est jamais compté
+    """
+    s1 = _session("2026-12-12T23:00:00Z", "2026-12-12T23:30:00Z", 3.0)
+    _fold(credit, [s1])
+    assert credit.native_value(NOW) == 0.24
+    boost = _session(
+        "2026-12-12T22:45:00Z",
+        "2026-12-12T23:45:00Z",
+        9.0,
+        "BOOST",
+        "charging_sessions",
+    )
+    _fold(credit, [boost])
+    assert credit.native_value(NOW) == 0.0
+    _fold(credit, [s1])  # S1 rejouée : déjà décrite par le BOOST
+    assert credit.native_value(NOW) == 0.0
+
+
+def test_mode_b_none_without_schedule_even_for_an_empty_month(
+    credit: CreditEstimate,
+) -> None:
+    """
+    protects=planning absent + tarifs présents : variante B None (mois vide, mois de seuls BOOST), pas 0 EUR ; avec planning un mois vide donne 0
+    fails_when=all([]) fait renvoyer 0 EUR sans planning
+    no_claim=le plat reste 0,00 sur un mois vide
+    """
+    _fold(credit, [], schedule=None)
+    assert credit.attributes(NOW)["variante_mode_b_eur"] is None
+    assert credit.native_value(NOW) == 0.0
+    boost = _session(
+        "2026-12-13T01:00:00Z",
+        "2026-12-13T02:00:00Z",
+        5.0,
+        "BOOST",
+        "charging_sessions",
+    )
+    _fold(credit, [boost], schedule=None)
+    assert credit.attributes(NOW)["variante_mode_b_eur"] is None
+    _fold(credit, [boost], schedule=HC)
+    assert credit.attributes(NOW)["variante_mode_b_eur"] == 0.0
+
+
+async def test_partial_vehicle_coverage_does_not_advance_success(
+    hass: HomeAssistant, coordinator, freezer
+) -> None:
+    """
+    protects=deux véhicules, S2 réussit pour l'un et échoue pour l'autre (chemin none) après 13 h : la date de réussite n'avance pas
+    fails_when=le chemin none du second véhicule est ignoré et la date avance
+    no_claim=véhicule 2 sans identifiant réel (identifiant de test)
+    """
+    dev2 = "00000000-0000-0000-0000-00000000d002"
+    client = coordinator.intelligent_client
+    client.get_devices.return_value = [
+        {"id": DEV, "name": "V", "status": {}, "preferences": {}},
+        {"id": dev2, "name": "W", "status": {}, "preferences": {}},
+    ]
+    await coordinator.async_refresh()
+    first_ok = coordinator.credit.data["last_collect_ok_at"]
+    assert first_ok is not None
+    good = client.get_charging_sessions_page.return_value
+
+    async def partial(_account, device_id, *_args, **_kwargs):
+        if device_id == dev2:
+            raise OctopusHistoryError("x", ("KT-CT-7899",), ())
+        return good
+
+    client.get_charging_sessions_page.side_effect = partial
+    freezer.tick(timedelta(hours=13))
+    await coordinator.async_refresh()
+    assert coordinator.credit.data["last_collect_ok_at"] == first_ok
+    assert (
+        coordinator.credit.attributes(dt_util.utcnow())["collecte_possible_trou"]
+        is True
+    )
+
+
+async def test_incomplete_s2_page_does_not_advance_success(
+    hass: HomeAssistant, coordinator, freezer
+) -> None:
+    """
+    protects=S2 avec page suivante sans curseur (history_complete faux) : la date de réussite n'avance pas
+    fails_when=une collecte S2 incomplète est validée
+    no_claim=un seul véhicule
+    """
+    client = coordinator.intelligent_client
+    await coordinator.async_refresh()
+    first_ok = coordinator.credit.data["last_collect_ok_at"]
+    client.get_charging_sessions_page.return_value = {
+        "nodes": [],
+        "has_next_page": True,
+        "end_cursor": None,
+    }
+    freezer.tick(timedelta(hours=13))
+    await coordinator.async_refresh()
+    assert coordinator.history.meta(DEV)["history_complete"] is False
+    assert coordinator.credit.data["last_collect_ok_at"] == first_ok

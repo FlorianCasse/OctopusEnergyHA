@@ -161,9 +161,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             return self.data
         try:
             try:
-                devices = await self.intelligent_client.get_devices(
-                    self.account_number
-                )
+                devices = await self.intelligent_client.get_devices(self.account_number)
             except OctopusDevicesError as err:
                 if self.data is None:
                     devices = []

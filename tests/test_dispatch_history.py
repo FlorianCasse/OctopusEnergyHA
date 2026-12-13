@@ -932,3 +932,45 @@ async def test_interrupted_first_import_stays_silent_until_complete(
     await _cycle(coordinator, freezer, 31)
     await hass.async_block_till_done()
     assert len(events) == 1
+
+
+async def test_400_threshold_counts_collections_not_devices(
+    coordinator, freezer
+) -> None:
+    """
+    protects=trois appareils en 400 dans la même collecte comptent pour une seule collecte consécutive
+    fails_when=S2 est désactivée dès la première collecte
+    no_claim=S1 reste désactivée pour trois appareils (liste complète à trois éléments)
+    """
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(DEV),
+        _device(DEV2),
+        _device("d3"),
+    ]
+    coordinator.intelligent_client.get_charging_sessions_page.side_effect = (
+        OctopusHistoryBadRequestError("HTTP 400")
+    )
+    await _cycle(coordinator, freezer)
+    assert _s2_calls(coordinator) == 3
+    await _cycle(coordinator, freezer, 31)
+    assert _s2_calls(coordinator) == 6  # retentée à la 2e collecte
+
+
+async def test_400_series_is_broken_by_another_outcome(coordinator, freezer) -> None:
+    """
+    protects=séquence 400, panne réseau, 400, 400 : S2 n'est pas désactivée ; un troisième 400 consécutif la désactive
+    fails_when=le compteur ignore la panne intermédiaire
+    no_claim=un appareil ; la série se compte par collecte
+    """
+    page = coordinator.intelligent_client.get_charging_sessions_page
+    for outcome in (
+        OctopusHistoryBadRequestError("HTTP 400"),
+        OctopusConnectionError("net"),
+        OctopusHistoryBadRequestError("HTTP 400"),
+        OctopusHistoryBadRequestError("HTTP 400"),
+    ):
+        page.side_effect = outcome
+        await _cycle(coordinator, freezer, 31)
+    assert coordinator._s2_disabled is False
+    await _cycle(coordinator, freezer, 31)
+    assert coordinator._s2_disabled is True

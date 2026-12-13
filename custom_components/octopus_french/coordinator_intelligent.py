@@ -121,6 +121,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._s2_disabled = False
         self._s2_reduced = False
         self._s2_400_count = 0
+        self._collection_saw_400 = False
         self._devices_complete = True
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
@@ -252,6 +253,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             del self._deadlines[key]
         device_ids = [d["id"] for d in devices if d.get("id")]
         try:
+            self._collection_saw_400 = False
             try:
                 for device_id in device_ids:
                     await self._collect_device(
@@ -260,6 +262,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                         len(device_ids) == 1 and self._devices_complete,
                     )
             finally:
+                self._count_bad_requests()
                 self.history.purge(now)
                 await self.history.async_save()
         except OctopusAuthError:
@@ -274,6 +277,15 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             AttributeError,
         ) as err:
             _LOGGER.warning("Smart-charge history collection failed: %s", err)
+
+    def _count_bad_requests(self) -> None:
+        """Consecutive collections in HTTP 400: any other outcome resets the run."""
+        if not self._collection_saw_400:
+            self._s2_400_count = 0
+            return
+        self._s2_400_count += 1
+        if self._s2_400_count >= HISTORY_S2_MAX_CONSECUTIVE_400:
+            self._s2_disabled = True
 
     async def _collect_device(
         self, device_id: str, now: datetime, single_device: bool
@@ -290,12 +302,10 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     return
                 self._s2_disabled = True
             except OctopusHistoryBadRequestError:
-                self._s2_400_count += 1
-                if self._s2_400_count >= HISTORY_S2_MAX_CONSECUTIVE_400:
-                    self._s2_disabled = True
-                # S1 fallback in the same collection (below)
+                # Counted once per collection (see _async_maybe_collect_history);
+                # S1 fallback in the same collection (below).
+                self._collection_saw_400 = True
             else:
-                self._s2_400_count = 0
                 return
         if single_device:
             await self._collect_s1(device_id, now)

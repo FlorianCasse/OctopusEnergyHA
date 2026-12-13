@@ -1,0 +1,25 @@
+{
+  "_comment": "Fixture anonymisée construite d'après le schéma public Kraken FR (flexPlannedDispatches). Aucune donnée réelle.",
+  "data": {
+    "flexPlannedDispatches": [
+      {
+        "start": "2026-12-12T13:00:00+00:00",
+        "end": "2026-12-12T14:00:00+00:00",
+        "type": "SMART",
+        "energyAddedKwh": "4.5"
+      },
+      {
+        "start": "2026-12-12T16:00:00+00:00",
+        "end": "2026-12-12T17:00:00+00:00",
+        "type": "BOOST",
+        "energyAddedKwh": null
+      },
+      {
+        "start": "2026-12-12T20:00:00+00:00",
+        "end": "2026-12-12T21:00:00+00:00",
+        "type": "TEST",
+        "energyAddedKwh": "0.5"
+      }
+    ]
+  }
+}

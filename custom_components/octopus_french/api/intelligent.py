@@ -76,6 +76,8 @@ query flexPlannedDispatches($deviceId: String!) {
   flexPlannedDispatches(deviceId: $deviceId) {
     start
     end
+    type
+    energyAddedKwh
   }
 }
 """
@@ -103,6 +105,15 @@ mutation setDevicePreferences($deviceId: ID!, $time: Time!, $max: Decimal!) {
   }
 }
 """
+
+
+class OctopusPlannedDispatchesError(Exception):
+    """Raised when a flexPlannedDispatches response cannot be used.
+
+    A usable response has no ``errors`` key and a list (possibly empty) under
+    ``data.flexPlannedDispatches``. Anything else must not be read as "no
+    dispatch", otherwise an API hiccup would look like an empty schedule.
+    """
 
 
 class OctopusIntelligentApiClient:
@@ -182,15 +193,25 @@ class OctopusIntelligentApiClient:
         )
 
     async def get_flex_planned_dispatches(self, device_id: str) -> list[dict[str, Any]]:
-        """Get planned flex dispatch windows for a device."""
+        """Get planned flex dispatch windows for a device.
+
+        Raises OctopusPlannedDispatchesError when the response is not usable
+        (``errors`` key, missing ``data``, null or non-list field).
+        """
         response = await self.api_client.execute_with_auth(
             QUERY_FLEX_PLANNED_DISPATCHES, {"deviceId": device_id}
         )
-        return (
-            (response.get("data") or {}).get("flexPlannedDispatches", [])
-            if response
-            else []
-        )
+        if not isinstance(response, dict):
+            raise OctopusPlannedDispatchesError("empty response")
+        if "errors" in response:
+            raise OctopusPlannedDispatchesError("response contains GraphQL errors")
+        data = response.get("data")
+        windows = data.get("flexPlannedDispatches") if isinstance(data, dict) else None
+        if not isinstance(windows, list):
+            raise OctopusPlannedDispatchesError(
+                "flexPlannedDispatches missing or not a list"
+            )
+        return windows
 
     async def _send_device_preferences(
         self, device_id: str, target_time: str, target_soc: int

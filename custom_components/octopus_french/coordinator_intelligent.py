@@ -2,15 +2,19 @@
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
-from .api.intelligent import OctopusIntelligentApiClient
+from .api.intelligent import (
+    OctopusIntelligentApiClient,
+    OctopusPlannedDispatchesError,
+)
 from .const import INTELLIGENT_SCAN_INTERVAL
 from .octopus_french import (
     OctopusAuthError,
@@ -74,6 +78,10 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self.api_client = api_client
         self.intelligent_client = OctopusIntelligentApiClient(api_client)
         self.account_number = account_number
+        # Last usable S3 answer per device: windows and the time it was received.
+        # Only a usable answer replaces them (see _fetch_planned_windows).
+        self._windows: dict[str, list[dict[str, Any]]] = {}
+        self._planned_fetched_at: dict[str, datetime] = {}
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
         """Return a device by its id."""
@@ -101,6 +109,31 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         current_state = status_data.get("currentState") or status_data.get("current")
         return current_state in self.ACTIVE_CHARGING_STATES
 
+    async def _fetch_planned_windows(self, device_id: str) -> None:
+        """Refresh one device's remembered windows from a usable S3 answer.
+
+        Any failure (unusable answer, network, quota) leaves the previous
+        windows and their timestamp untouched and does not fail the cycle.
+        Authentication and WAF errors keep their cycle-level handling.
+        """
+        try:
+            windows = await self.intelligent_client.get_flex_planned_dispatches(
+                device_id
+            )
+        except (OctopusAuthError, OctopusBlockedError):
+            raise
+        except (
+            OctopusPlannedDispatchesError,
+            OctopusConnectionError,
+            RuntimeError,
+        ) as err:
+            _LOGGER.debug(
+                "Planned dispatches not refreshed, keeping previous windows: %s", err
+            )
+            return
+        self._windows[device_id] = windows
+        self._planned_fetched_at[device_id] = dt_util.utcnow()
+
     async def async_refresh_devices(self) -> None:
         """Refresh only device list, not all coordinator data."""
         try:
@@ -124,26 +157,22 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             devices = await self.intelligent_client.get_devices(self.account_number)
 
             preferences: dict[str, Any] = {}
-            dispatches: dict[str, list[dict[str, Any]]] = {}
 
             if devices:
                 device_ids = [
                     device_id for device in devices if (device_id := device.get("id"))
                 ]
-                preferences, dispatch_lists = await asyncio.gather(
+                preferences, _ = await asyncio.gather(
                     self.intelligent_client.get_vehicle_charging_preferences(
                         self.account_number
                     ),
                     asyncio.gather(
                         *(
-                            self.intelligent_client.get_flex_planned_dispatches(
-                                device_id
-                            )
+                            self._fetch_planned_windows(device_id)
                             for device_id in device_ids
                         )
                     ),
                 )
-                dispatches = dict(zip(device_ids, dispatch_lists, strict=True))
 
             return {
                 "devices": devices,
@@ -153,7 +182,17 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     for device in devices
                     if (device_id := device.get("id"))
                 },
-                "dispatches": dispatches,
+                "dispatches": {
+                    device_id: list(self._windows.get(device_id, []))
+                    for device in devices
+                    if (device_id := device.get("id"))
+                },
+                "planned_fetched_at": {
+                    device_id: self._planned_fetched_at[device_id]
+                    for device in devices
+                    if (device_id := device.get("id"))
+                    if device_id in self._planned_fetched_at
+                },
                 "boost_refusal_reasons": [],
             }
         except OctopusAuthError as err:

@@ -4,7 +4,7 @@
 
 L'intégration conserve désormais l'historique des recharges **pilotées** (les dispatches terminés disparaissent de l'API) et en tire des kWh, par véhicule :
 
-- **Smart-charges terminées** (diagnostic) : fin de la dernière session `SMART` ; attributs `history_source`, `history_complete`, `history_depth_observed_days`, `last_refresh`, `overcredited_kwh`, `sessions` (les 20 dernières) et quatre totaux **par mois de charge** (`smart_kwh_current_month`, `smart_outside_hc_kwh_current_month`, `smart_kwh_previous_month`, `smart_outside_hc_kwh_previous_month`), `null` quand une valeur manque ou que l'historique est incomplet.
+- **Smart-charges terminées** (diagnostic) : fin de la dernière session `SMART` ; attributs `history_source`, `history_complete`, `history_depth_observed_days`, `last_refresh`, `overcredited_kwh`, `sessions` (les 20 dernières) et quatre totaux **par mois de charge** (`smart_kwh_current_month`, `smart_outside_hc_kwh_current_month`, `smart_kwh_previous_month`, `smart_outside_hc_kwh_previous_month`), `null` quand une valeur manque ou que le mois n'est pas entièrement couvert par des lectures complètes (jamais 0 par défaut).
 - **Énergie smart-charge** et **Énergie smart-charge hors HC** : cumuls en kWh (`total_increasing`), comptés à la publication par l'API ; le second n'existe que pour un compte à un seul PRM avec des heures creuses connues, la répartition HC/hors HC étant faite au prorata de la durée (puissance supposée constante).
 - Événement **`octopus_french_dispatch_completed`** à chaque nouvelle session (rien au premier import ni sur une simple mise à jour).
 

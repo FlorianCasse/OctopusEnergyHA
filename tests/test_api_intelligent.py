@@ -489,17 +489,18 @@ async def test_charging_sessions_null_edges_and_nodes_are_filtered(
         "data": {
             "devices": [
                 {
+                    "id": _DEV,
                     "chargingSessions": {
-                        "pageInfo": {"hasNextPage": "yes", "endCursor": ""},
+                        "pageInfo": {"hasNextPage": False, "endCursor": ""},
                         "edges": [None, {"node": None}, {"node": {"start": "x"}}, "z"],
-                    }
+                    },
                 }
             ]
         }
     }
     page = await intelligent_client.get_charging_sessions_page("A", _DEV, "x", 20)
     assert page["nodes"] == [{"start": "x"}]
-    assert page["has_next_page"] is False  # seul True strict compte
+    assert page["has_next_page"] is False
     assert page["end_cursor"] is None
 
 
@@ -561,3 +562,59 @@ async def test_completed_dispatches_fixture_and_unusable(
     }
     with pytest.raises(OctopusHistoryFieldDisabledError):
         await intelligent_client.get_completed_dispatches("A")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page_info", [{}, {"hasNextPage": "yes"}, {"hasNextPage": None}]
+)
+async def test_malformed_page_info_is_an_error_not_a_last_page(
+    intelligent_client, mock_api_client, page_info
+):
+    """
+    protects=un pageInfo sans booléen hasNextPage lève une erreur : la collecte ne certifie pas la couverture
+    fails_when=pageInfo vide ou hasNextPage texte est lu comme dernière page
+    no_claim=forme réelle des erreurs de l'API non observée
+    """
+    mock_api_client.execute_with_auth.return_value = {
+        "data": {
+            "devices": [
+                {"id": _DEV, "chargingSessions": {"edges": [], "pageInfo": page_info}}
+            ]
+        }
+    }
+    with pytest.raises(OctopusHistoryError):
+        await intelligent_client.get_charging_sessions_page("A", _DEV, "x", 20)
+
+
+@pytest.mark.asyncio
+async def test_charging_sessions_selected_by_device_id(
+    intelligent_client, mock_api_client
+):
+    """
+    protects=la connexion retenue est celle de l'appareil demandé, pas la première de la réponse
+    fails_when=les sessions de l'appareil A sont enregistrées sous B
+    no_claim=réponse multi-appareils simulée
+    """
+
+    def conn(kind):
+        return {
+            "edges": [{"node": {"start": kind}}],
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+        }
+
+    mock_api_client.execute_with_auth.return_value = {
+        "data": {
+            "devices": [
+                {"id": "other", "chargingSessions": conn("A")},
+                {"id": _DEV, "chargingSessions": conn("B")},
+            ]
+        }
+    }
+    page = await intelligent_client.get_charging_sessions_page("A", _DEV, "x", 20)
+    assert page["nodes"] == [{"start": "B"}]
+    mock_api_client.execute_with_auth.return_value = {
+        "data": {"devices": [{"id": "other", "chargingSessions": conn("A")}]}
+    }
+    with pytest.raises(OctopusHistoryError):
+        await intelligent_client.get_charging_sessions_page("A", _DEV, "x", 20)

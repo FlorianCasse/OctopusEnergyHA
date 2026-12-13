@@ -418,18 +418,22 @@ class OctopusIntelligentApiClient:
                 device["chargingSessions"]
                 for device in devices
                 if isinstance(device, dict)
+                and device.get("id") == device_id
                 and isinstance(device.get("chargingSessions"), dict)
             ),
             None,
         )
         if connection is None:
-            raise OctopusHistoryError("chargingSessions missing")
+            raise OctopusHistoryError("chargingSessions missing for this device")
         edges = connection.get("edges")
         if not isinstance(edges, list):
             raise OctopusHistoryError("edges missing or not a list")
         page_info = connection.get("pageInfo")
         if not isinstance(page_info, dict):
             raise OctopusHistoryError("pageInfo missing")
+        has_next = page_info.get("hasNextPage")
+        if not isinstance(has_next, bool):
+            raise OctopusHistoryError("pageInfo.hasNextPage is not a boolean")
         cursor = page_info.get("endCursor")
         return {
             "nodes": [
@@ -437,7 +441,7 @@ class OctopusIntelligentApiClient:
                 for edge in edges
                 if isinstance(edge, dict) and isinstance(edge.get("node"), dict)
             ],
-            "has_next_page": page_info.get("hasNextPage") is True,
+            "has_next_page": has_next,
             "end_cursor": cursor if isinstance(cursor, str) and cursor else None,
         }
 

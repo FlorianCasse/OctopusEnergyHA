@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -13,16 +14,39 @@ from homeassistant.util import dt as dt_util
 
 from .api.intelligent import (
     OctopusDevicesError,
+    OctopusHistoryBadRequestError,
+    OctopusHistoryComplexityError,
+    OctopusHistoryError,
+    OctopusHistoryFieldDisabledError,
     OctopusIntelligentApiClient,
     OctopusPlannedDispatchesError,
 )
-from .const import INTELLIGENT_SCAN_INTERVAL
+from .const import (
+    DISPATCH_EVENT_COMPLETED,
+    HISTORY_COLLECT_INTERVAL_MIN,
+    HISTORY_CURSOR_OVERLAP_HOURS,
+    HISTORY_LOOKBACK_DAYS,
+    HISTORY_MAX_PAGES,
+    HISTORY_PAGE_SIZE,
+    HISTORY_REDUCED_PAGE_SIZE,
+    HISTORY_S2_MAX_CONSECUTIVE_400,
+    INTELLIGENT_SCAN_INTERVAL,
+)
+from .dispatch_store import (
+    SOURCE_S1,
+    SOURCE_S2,
+    DispatchHistory,
+    normalise_charging_session,
+    normalise_completed_dispatch,
+    parse_utc,
+)
 from .octopus_french import (
     OctopusAuthError,
     OctopusBlockedError,
     OctopusConnectionError,
 )
 from .repairs import async_report_api_blocked
+from .utils import get_tempo_color_for_prm, resolve_hc_schedule
 
 if TYPE_CHECKING:
     from .octopus_french import OctopusFrenchApiClient
@@ -67,6 +91,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         api_client: OctopusFrenchApiClient,
         account_number: str,
         config_entry: ConfigEntry,
+        main_coordinator: Any = None,
     ) -> None:
         """Initialize coordinator."""
         super().__init__(
@@ -84,6 +109,15 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._windows: dict[str, list[dict[str, Any]]] = {}
         self._planned_fetched_at: dict[str, datetime] = {}
         self._preferences: dict[str, Any] = {}
+        # Smart-charge history (lot 2).
+        self.main_coordinator = main_coordinator
+        self.history = DispatchHistory(hass, config_entry.entry_id)
+        self._monotonic = time.monotonic
+        self._last_collect_started: float | None = None
+        self._handled_windows: set[tuple[str, str, str]] = set()
+        self._s2_disabled = False
+        self._s2_reduced = False
+        self._s2_400_count = 0
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
         """Return a device by its id."""
@@ -154,6 +188,185 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._windows[device_id] = [w for w in windows if isinstance(w, dict)]
         self._planned_fetched_at[device_id] = dt_util.utcnow()
 
+    # -- Smart-charge history (lot 2) -------------------------------------------
+
+    def hc_schedule(self) -> dict[str, Any] | None:
+        """HC schedule when the account has exactly one electricity PRM with one."""
+        data = getattr(self.main_coordinator, "data", None)
+        if not isinstance(data, dict):
+            return None
+        points = (data.get("supply_points") or {}).get("electricity") or []
+        prms: list[str] = [
+            m["prm"] for m in points if isinstance(m, dict) and m.get("prm")
+        ]
+        if len(prms) != 1:
+            return None
+        try:
+            schedule = resolve_hc_schedule(
+                data, prms[0], get_tempo_color_for_prm(data, prms[0])
+            )
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+        return schedule if schedule.get("range_count", 0) > 0 else None
+
+    def _should_collect(self, now: datetime) -> bool:
+        """Elapsed-time cadence, plus one early collect after each SMART window."""
+        started = self._last_collect_started
+        if started is None:
+            return True
+        if self._monotonic() - started >= HISTORY_COLLECT_INTERVAL_MIN * 60:
+            return True
+        return bool(self._ended_unhandled_windows(now))
+
+    def _ended_unhandled_windows(self, now: datetime) -> set[tuple[str, str, str]]:
+        ended: set[tuple[str, str, str]] = set()
+        for device_id, windows in self._windows.items():
+            for window in windows:
+                if (window.get("type") or "").upper() != "SMART":
+                    continue
+                end = parse_utc(window.get("end"))
+                key = (device_id, str(window.get("start")), str(window.get("end")))
+                if end is not None and end <= now and key not in self._handled_windows:
+                    ended.add(key)
+        return ended
+
+    async def _async_maybe_collect_history(self, devices: list[dict[str, Any]]) -> None:
+        """Collect the history when due; a failure never fails the cycle."""
+        now = dt_util.utcnow()
+        for device_id, windows in self._windows.items():
+            self.history.update_windows(device_id, windows, now)
+        if not self._should_collect(now):
+            return
+        self._last_collect_started = self._monotonic()
+        self._handled_windows |= self._ended_unhandled_windows(now)
+        device_ids = [d["id"] for d in devices if d.get("id")]
+        try:
+            try:
+                for device_id in device_ids:
+                    await self._collect_device(device_id, now, len(device_ids) == 1)
+            finally:
+                self.history.purge(now)
+                await self.history.async_save()
+        except OctopusAuthError:
+            raise
+        except (
+            OctopusHistoryError,
+            OctopusConnectionError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+        ) as err:
+            _LOGGER.warning("Smart-charge history collection failed: %s", err)
+
+    async def _collect_device(
+        self, device_id: str, now: datetime, single_device: bool
+    ) -> None:
+        meta = self.history.meta(device_id)
+        if not self._s2_disabled:
+            try:
+                await self._collect_s2(device_id, now)
+            except OctopusHistoryFieldDisabledError:
+                self._s2_disabled = True
+            except OctopusHistoryComplexityError:
+                if not self._s2_reduced:
+                    self._s2_reduced = True  # retry next slot: first=5, no problems
+                    return
+                self._s2_disabled = True
+            except OctopusHistoryBadRequestError:
+                self._s2_400_count += 1
+                if self._s2_400_count >= HISTORY_S2_MAX_CONSECUTIVE_400:
+                    self._s2_disabled = True
+                # S1 fallback in the same collection (below)
+            else:
+                self._s2_400_count = 0
+                return
+        if single_device:
+            await self._collect_s1(device_id, now)
+        else:
+            meta["history_source"] = "none"
+
+    def _publish(
+        self, sessions: list[dict[str, Any]], device_id: str, now: datetime
+    ) -> None:
+        """Ingest sessions and fire one event per new key (not on first import)."""
+        meta = self.history.meta(device_id)
+        new = self.history.ingest(sessions, now, self.hc_schedule())
+        if meta.get("initialized"):
+            for session in new:
+                self.hass.bus.async_fire(DISPATCH_EVENT_COMPLETED, dict(session))
+        meta["initialized"] = True
+        meta["last_refresh"] = now.isoformat()
+        oldest = min(
+            (s for s in (parse_utc(x["start"]) for x in sessions) if s), default=None
+        )
+        if oldest is not None:
+            observed = (now - oldest).days
+            meta["history_depth_observed_days"] = max(
+                observed, meta.get("history_depth_observed_days") or 0
+            )
+
+    async def _collect_s2(self, device_id: str, now: datetime) -> None:
+        meta = self.history.meta(device_id)
+        reduced = self._s2_reduced
+        after = meta.get("resume_after")
+        if not after:
+            floor = now - timedelta(days=HISTORY_LOOKBACK_DAYS)
+            cursor = parse_utc(meta.get("cursor"))
+            if cursor is not None:
+                floor = min(
+                    floor, cursor - timedelta(hours=HISTORY_CURSOR_OVERLAP_HOURS)
+                )
+            after = floor.isoformat()
+        nodes: list[Any] = []
+        complete = True
+        resume: str | None = None
+        for page_index in range(HISTORY_MAX_PAGES):
+            page = await self.intelligent_client.get_charging_sessions_page(
+                self.account_number,
+                device_id,
+                after,
+                HISTORY_REDUCED_PAGE_SIZE if reduced else HISTORY_PAGE_SIZE,
+                include_problems=not reduced,
+            )
+            nodes.extend(page["nodes"])
+            if not page["has_next_page"]:
+                break
+            if not page["end_cursor"]:
+                complete = False  # cannot continue: ingest what we have, no resume
+                break
+            after = page["end_cursor"]
+            if page_index == HISTORY_MAX_PAGES - 1:
+                complete, resume = False, after
+        sessions = [
+            s
+            for node in nodes
+            if (s := normalise_charging_session(node, device_id, now)) is not None
+        ]
+        self._publish(sessions, device_id, now)
+        meta["history_source"] = SOURCE_S2
+        meta["history_complete"] = complete
+        if complete:
+            meta["cursor"] = now.isoformat()
+            meta.pop("resume_after", None)
+        elif resume:
+            meta["resume_after"] = resume
+
+    async def _collect_s1(self, device_id: str, now: datetime) -> None:
+        items = await self.intelligent_client.get_completed_dispatches(
+            self.account_number
+        )
+        sessions = [
+            s
+            for item in items
+            if (s := normalise_completed_dispatch(item, device_id, now)) is not None
+        ]
+        self._publish(sessions, device_id, now)
+        meta = self.history.meta(device_id)
+        meta["history_source"] = SOURCE_S1
+        meta["history_complete"] = True
+
     async def async_refresh_devices(self) -> None:
         """Refresh only device list, not all coordinator data."""
         try:
@@ -207,7 +420,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     ),
                 )
 
-            return {
+            result = {
                 "devices": devices,
                 "preferences": preferences,
                 "device_preferences": {
@@ -228,6 +441,8 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 },
                 "boost_refusal_reasons": [],
             }
+            await self._async_maybe_collect_history(devices)
+            return result
         except OctopusAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except OctopusBlockedError as err:

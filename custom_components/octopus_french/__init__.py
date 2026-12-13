@@ -51,6 +51,7 @@ from .const import (
 from .coordinator import OctopusFrenchDataUpdateCoordinator
 from .coordinator_fan_club import OctopusFanClubDataUpdateCoordinator
 from .coordinator_intelligent import OctopusIntelligentDataUpdateCoordinator
+from .dispatch_store import DispatchHistory
 from .octopus_french import (
     OctopusBlockedError,
     OctopusConnectionError,
@@ -243,7 +244,7 @@ async def async_setup_entry(
     importer.schedule_import()
 
     intelligent_coordinator = await _async_setup_intelligent_coordinator(
-        hass, api_client, account_number, entry
+        hass, api_client, account_number, entry, coordinator
     )
     fan_club_coordinator = await _async_setup_fan_club_coordinator(
         hass, api_client, account_number, entry
@@ -305,6 +306,7 @@ async def _async_setup_intelligent_coordinator(
     api_client: OctopusFrenchApiClient,
     account_number: str,
     entry: OctopusFrenchConfigEntry,
+    main_coordinator: OctopusFrenchDataUpdateCoordinator | None = None,
 ) -> OctopusIntelligentDataUpdateCoordinator | None:
     """Set up the Intelligent coordinator, returns None if no device is linked."""
     coordinator = OctopusIntelligentDataUpdateCoordinator(
@@ -312,7 +314,9 @@ async def _async_setup_intelligent_coordinator(
         api_client=api_client,
         account_number=account_number,
         config_entry=entry,
+        main_coordinator=main_coordinator,
     )
+    await coordinator.history.async_load()
     await coordinator.async_config_entry_first_refresh()
     if not coordinator.data["devices"]:
         _LOGGER.debug("No Intelligent devices found for account %s", account_number)
@@ -470,3 +474,10 @@ async def async_unload_entry(
 ) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(
+    hass: HomeAssistant, entry: OctopusFrenchConfigEntry
+) -> None:
+    """Delete the smart-charge history file together with the config entry."""
+    await DispatchHistory(hass, entry.entry_id).async_remove()

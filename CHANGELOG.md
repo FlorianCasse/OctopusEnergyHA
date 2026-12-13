@@ -7,6 +7,9 @@ Observation réelle : `chargingSessions` répond `KT-CT-7899` (erreur interne Kr
 ### 🔍 Diagnostic
 
 - Un warning par changement de cause (chemin `s2_full` / `s2_reduced` / `s1` / `s1_failed` / `none`, nature de l'échec, codes `extensions.errorCode`, `path` GraphQL), jamais de message, d'identifiant ni de montant ; une ligne info au retour de S2.
+- Plus de warning GraphQL brut pour S1/S2 (un message peut contenir un numéro de compte) ; authentification et quota inchangés.
+- Le repli S1 ne termine jamais l'import initial S2 : le rattrapage historique ne déclenche aucun événement, seule une charge réellement nouvelle en déclenche un (base d'événements séparée pour S1, pas de doublon quand S2 absorbe une session S1).
+- Causes S2 et S1 séparées, agrégées par collecte (un appareil en échec à côté d'un sain ne journalise qu'une fois), diagnostic finalisé après le comptage des HTTP 400 avec la raison de désactivation conservée.
 - Le diagnostic expose ces mêmes champs (`dispatch_history.collection`).
 - Vérifié contre la doc publique Kraken FR (developer.oefr-kraken.energy) : requête S2/S1 conforme (`chargingSessions(after: DateTime, first: Int)`, `pageInfo.endCursor: DateTime`, champs de `SmartFlexChargingSession`, `completedDispatches`) ; `KT-CT-7899` est listé sur tous les champs, la cause côté compte reste une hypothèse.
 

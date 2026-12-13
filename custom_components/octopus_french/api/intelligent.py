@@ -299,7 +299,9 @@ async def _execute_history(
 ) -> dict[str, Any]:
     """Run a history query; map HTTP 400, errors and unreadable bodies."""
     try:
-        response = await api_client.execute_with_auth(query, variables)
+        response = await api_client.execute_with_auth(
+            query, variables, log_errors=False
+        )
     except (OctopusAuthError, OctopusBlockedError):
         raise
     except OctopusConnectionError as err:

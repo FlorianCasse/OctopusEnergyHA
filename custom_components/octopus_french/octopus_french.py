@@ -817,8 +817,14 @@ class OctopusFrenchApiClient:
         query: str,
         variables: dict[str, Any] | None = None,
         retry_count: int = 0,
+        log_errors: bool = True,
     ) -> dict[str, Any]:
-        """Execute GraphQL query with automatic authentication."""
+        """Execute GraphQL query with automatic authentication.
+
+        ``log_errors=False`` skips the raw GraphQL error warning for callers that
+        log a sanitised cause themselves (messages may echo account numbers).
+        Authentication retries and rate-limit handling are unchanged.
+        """
         if not self.token_manager.is_valid and not await self.authenticate():
             raise OctopusAuthError("Authentication failed: invalid credentials")
 
@@ -856,11 +862,13 @@ class OctopusFrenchApiClient:
                     query=query,
                     variables=variables,
                     retry_count=retry_count + 1,
+                    log_errors=log_errors,
                 )
 
-            _LOGGER.warning(
-                "GraphQL query returned errors: %s", "; ".join(error_messages)
-            )
+            if log_errors:
+                _LOGGER.warning(
+                    "GraphQL query returned errors: %s", "; ".join(error_messages)
+                )
 
         return result
 

@@ -1392,6 +1392,9 @@
       "smart_charge_energy_outside_hc": {
         "name": "Énergie smart-charge hors HC"
       },
+      "credit_estimate": {
+        "name": "Crédit cagnotte estimé mois en cours"
+      },
       "credit_balance": {
         "name": "Solde cagnotte",
         "state_attributes": {

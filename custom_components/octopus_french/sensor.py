@@ -10,7 +10,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfEnergy
+from homeassistant.const import CURRENCY_EURO, EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -230,6 +230,12 @@ async def async_setup_entry(
         entry.runtime_data.intelligent_coordinator
     )
     if intelligent_coordinator and intelligent_coordinator.data:
+        if intelligent_coordinator.data.get("devices"):
+            entities.append(
+                OctopusIntelligentCreditEstimateSensor(
+                    intelligent_coordinator, account_number
+                )
+            )
         for device in intelligent_coordinator.data.get("devices", []):
             device_id = device.get("id")
             if not device_id:
@@ -747,3 +753,37 @@ class OctopusIntelligentSmartChargeEnergySensor(_OctopusIntelligentHistorySensor
     def native_value(self) -> float:
         """Cumul in kWh."""
         return round(self.coordinator.history.totals(self._device_id)[self._field], 3)
+
+
+class OctopusIntelligentCreditEstimateSensor(
+    CoordinatorEntity[OctopusIntelligentDataUpdateCoordinator], SensorEntity
+):
+    """Estimated pot credit of the current month (an estimate, not an Octopus figure)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "credit_estimate"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = CURRENCY_EURO
+    _attr_suggested_display_precision = 2
+    _attr_icon = "mdi:piggy-bank-outline"
+
+    def __init__(
+        self,
+        coordinator: OctopusIntelligentDataUpdateCoordinator,
+        account_number: str,
+    ) -> None:
+        """Initialize the sensor (account level, like the pot balance)."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{DOMAIN}_{account_number}_credit_estimate"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, account_number)})
+
+    @property
+    def native_value(self) -> float | None:
+        """Flat estimate of the current local month, in euros."""
+        return self.coordinator.credit.native_value(dt_util.utcnow())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Hypothesis, variants, baseline and collection-gap diagnostics."""
+        return self.coordinator.credit.attributes(dt_util.utcnow())

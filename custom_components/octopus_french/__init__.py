@@ -51,6 +51,7 @@ from .const import (
 from .coordinator import OctopusFrenchDataUpdateCoordinator
 from .coordinator_fan_club import OctopusFanClubDataUpdateCoordinator
 from .coordinator_intelligent import OctopusIntelligentDataUpdateCoordinator
+from .credit_estimate import CreditEstimate
 from .dispatch_store import DispatchHistory
 from .octopus_french import (
     OctopusBlockedError,
@@ -317,6 +318,7 @@ async def _async_setup_intelligent_coordinator(
         main_coordinator=main_coordinator,
     )
     await coordinator.history.async_load()
+    await coordinator.credit.async_load()
     await coordinator.async_config_entry_first_refresh()
     if not coordinator.data["devices"]:
         _LOGGER.debug("No Intelligent devices found for account %s", account_number)
@@ -481,3 +483,4 @@ async def async_remove_entry(
 ) -> None:
     """Delete the smart-charge history file together with the config entry."""
     await DispatchHistory(hass, entry.entry_id).async_remove()
+    await CreditEstimate(hass, entry.entry_id).async_remove()

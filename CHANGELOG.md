@@ -1,3 +1,16 @@
+## [4.7.0] - 2026-12-13
+
+### ✨ Nouveauté — crédit cagnotte estimé du mois (mode ESTIMATION)
+
+Nouveau capteur `credit_estimate` (« Crédit cagnotte estimé mois en cours », EUR, `state_class: total`, précision 2, unique_id `octopus_french_<compte>_credit_estimate`). **Estimation, pas un chiffre Octopus** : aucun appel API ni lecture du ledger en plus, uniquement les sessions et valeurs que l'intégration lit déjà.
+
+- Cumul **persistant** (Store `octopus_french.credit_estimate.<entry>`), dédoublonné par (véhicule, début de session) : une session n'est comptée qu'une fois ; si son énergie change, le cumul est ajusté par différence ; une session S1 contenue dans une session S2 n'est pas comptée deux fois.
+- Début du cumul = 2026-12-13 (première observation), aucun rattrapage avant. Remise à zéro au 1er du mois (heure de Paris) ; le mois précédent reste en attribut (`mois_precedent` : crédit, kWh, sessions, variante B).
+- Hypothèse (attribut `hypothese`) : toutes les sessions sont comptées comme pilotées, type `UNKNOWN` inclus (S2 en panne) ; une session identifiée `BOOST` est exclue.
+- Règle par défaut : **0,08 €/kWh à plat** (constante `CREDIT_ESTIMATE_FLAT_EUR_PER_KWH`).
+- Attributs : variante mode B `kWh_HP × (tarif_HP − 0,08) + kWh_HC × (tarif_HC − 0,08)` (tarifs lus dans les contrats actifs, répartition HP/HC au prorata de la durée selon le planning HC de l'intégration ; `None` si planning ou tarifs absents, le plat reste calculé), kWh HP/HC, nombre de sessions, `cumul_depuis`, `solde_cagnotte_debut_cumul` (lu au premier démarrage puis figé), `solde_cagnotte_actuel`, `variation_reelle_eur`.
+- Perte de sessions : S1 ne remonte que ~12 h ; la collecte a lieu toutes les 30 min, donc aucun trou en fonctionnement normal. Un silence de plus de 12 h entre deux collectes réussies servies par S1 seul (HA arrêté, API en échec) lève `collecte_possible_trou` (avec `derniere_collecte_reussie`, `trou_detecte_le`). Aucun rattrapage n'est inventé.
+
 ## [4.6.2] - 2026-12-13
 
 ### 🔍 Diagnostic — `payment_status` des capteurs Facture

@@ -1392,6 +1392,9 @@
       "smart_charge_energy_outside_hc": {
         "name": "Smart charge energy outside off-peak"
       },
+      "credit_estimate": {
+        "name": "Estimated pot credit this month"
+      },
       "credit_balance": {
         "name": "Pot balance",
         "state_attributes": {

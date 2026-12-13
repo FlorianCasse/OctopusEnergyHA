@@ -1,0 +1,42 @@
+{
+  "_comment": "Fixture anonymisée construite d'après le schéma public Kraken FR (chargingSessions, page 1). Aucune donnée réelle ; identifiants fictifs.",
+  "data": {
+    "devices": [
+      {
+        "id": "00000000-0000-0000-0000-00000000d001",
+        "chargingSessions": {
+          "pageInfo": {"hasNextPage": true, "endCursor": "cursor-page-1"},
+          "edges": [
+            {
+              "node": {
+                "start": "2026-12-12T13:00:00+00:00",
+                "end": "2026-12-12T15:00:00+00:00",
+                "stateOfChargeChange": 20,
+                "stateOfChargeFinal": 80,
+                "energyAdded": {"value": "10.0", "unit": "KILOWATT_HOURS"},
+                "cost": {"amountAsMinorUnits": 150, "currencyDetails": {"iso4217CurrencyCode": "EUR"}},
+                "type": "SMART",
+                "dispatches": [
+                  {"start": "2026-12-12T13:00:00+00:00", "end": "2026-12-12T13:40:00+00:00", "type": "SMART", "energyAddedKwh": "4.0"},
+                  {"start": "2026-12-12T14:00:00+00:00", "end": "2026-12-12T15:00:00+00:00", "type": "SMART", "energyAddedKwh": "6.0"}
+                ],
+                "problems": []
+              }
+            },
+            {
+              "node": {
+                "start": "2026-12-11T01:00:00+00:00",
+                "end": "2026-12-11T03:00:00+00:00",
+                "energyAdded": {"value": "7.5", "unit": "KILOWATT_HOURS"},
+                "cost": null,
+                "type": "BOOST",
+                "dispatches": [],
+                "problems": [{"truncationCause": "DISCONNECTED"}]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

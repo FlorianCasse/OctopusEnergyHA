@@ -1,0 +1,26 @@
+{
+  "_comment": "Fixture anonymisée construite d'après le schéma public Kraken FR (chargingSessions, page 2).",
+  "data": {
+    "devices": [
+      {
+        "id": "00000000-0000-0000-0000-00000000d001",
+        "chargingSessions": {
+          "pageInfo": {"hasNextPage": false, "endCursor": "cursor-page-2"},
+          "edges": [
+            {
+              "node": {
+                "start": "2026-12-09T02:00:00+00:00",
+                "end": "2026-12-09T04:00:00+00:00",
+                "energyAdded": {"value": "8.0", "unit": "KILOWATT_HOURS"},
+                "cost": {"amountAsMinorUnits": 100, "currencyDetails": {"iso4217CurrencyCode": "EUR"}},
+                "type": "SMART",
+                "dispatches": [],
+                "problems": []
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

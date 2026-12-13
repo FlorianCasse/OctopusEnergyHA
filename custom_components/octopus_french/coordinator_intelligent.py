@@ -316,14 +316,18 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         meta = self.history.meta(device_id)
         reduced = self._s2_reduced
         after = meta.get("resume_after")
-        if not after:
-            floor = now - timedelta(days=HISTORY_LOOKBACK_DAYS)
+        if after and parse_utc(meta.get("pending_since")) is not None:
+            series_floor = parse_utc(meta["pending_since"])
+        else:
+            after = None
+            series_floor = now - timedelta(days=HISTORY_LOOKBACK_DAYS)
             cursor = parse_utc(meta.get("cursor"))
             if cursor is not None:
-                floor = min(
-                    floor, cursor - timedelta(hours=HISTORY_CURSOR_OVERLAP_HOURS)
+                series_floor = min(
+                    series_floor, cursor - timedelta(hours=HISTORY_CURSOR_OVERLAP_HOURS)
                 )
-            after = floor.isoformat()
+            after = series_floor.isoformat()
+            meta["pending_since"] = after
         nodes: list[Any] = []
         complete = True
         resume: str | None = None
@@ -355,6 +359,9 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         if complete:
             meta["cursor"] = now.isoformat()
             meta.pop("resume_after", None)
+            meta.pop("pending_since", None)
+            if series_floor is not None:
+                self.history.record_coverage(device_id, series_floor, now)
         elif resume:
             meta["resume_after"] = resume
 
@@ -370,7 +377,10 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._publish(sessions, device_id, now)
         meta = self.history.meta(device_id)
         meta["history_source"] = SOURCE_S1
-        meta["history_complete"] = True
+        if not meta.get("resume_after"):
+            meta["history_complete"] = True
+        # S1 serves the last ~12 h: it only covers that range.
+        self.history.record_coverage(device_id, now - timedelta(hours=12), now)
 
     async def async_refresh_devices(self) -> None:
         """Refresh only device list, not all coordinator data."""

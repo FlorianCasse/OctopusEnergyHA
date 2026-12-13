@@ -324,6 +324,7 @@ async def test_smart_session_with_unknown_energy_credits_nothing_and_blanks_mont
         None,
     )
     assert history.totals(DEV)["smart_kwh"] == 3.0
+    history.record_coverage(DEV, datetime(2026, 10, 31, tzinfo=UTC), NOW)
     totals = history.monthly_totals(DEV, NOW, True)
     assert totals["smart_kwh_current_month"] is None
     assert totals["smart_kwh_previous_month"] == 0.0
@@ -493,6 +494,7 @@ async def test_monthly_totals_use_charge_month_not_publication(history) -> None:
     jan = datetime(2027, 1, 1, 8, 0, tzinfo=UTC)
     n2 = node("2026-12-31T22:30:00+00:00", "2026-12-31T23:30:00+00:00", "SMART", "5")
     history.ingest([s2(n2, jan)], jan, None)
+    history.record_coverage(DEV, datetime(2026, 10, 31, tzinfo=UTC), jan)
     totals = history.monthly_totals(DEV, jan, False)
     assert totals["smart_kwh_previous_month"] == 5.0
     assert totals["smart_kwh_current_month"] == 0.0
@@ -559,3 +561,66 @@ async def test_unreadable_store_starts_empty(hass, hass_storage) -> None:
     fresh = DispatchHistory(hass, "entry-test")
     await fresh.async_load()
     assert fresh.data["sessions"] == {}
+
+
+# --- Revue PR #3 : couverture par mois --------------------------------------------
+
+
+async def test_month_without_coverage_is_null_never_zero(history) -> None:
+    """
+    protects=un Store vide ou jamais collecté publie null pour les deux mois, jamais 0 kWh
+    fails_when=l'absence de couverture est lue comme « complet » et affiche 0
+    no_claim=n'établit pas la profondeur réellement servie par l'API
+    """
+    totals = history.monthly_totals(DEV, NOW, True)
+    assert all(value is None for value in totals.values())
+
+
+async def test_month_started_before_first_collection_is_null(history) -> None:
+    """
+    protects=premier démarrage le 20/12 avec 7 jours lus : novembre ET décembre restent null
+    fails_when=la fin de pagination valide un mois que l'historique lu ne couvre pas entièrement
+    no_claim=la fenêtre de lecture (7 jours) est celle de la spec
+    """
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    history.ingest([s2(node(A, B, kwh="4"), now)], now, None)
+    history.record_coverage(DEV, datetime(2026, 12, 13, 12, 0, tzinfo=UTC), now)
+    totals = history.monthly_totals(DEV, now, True)
+    assert totals["smart_kwh_current_month"] is None
+    assert totals["smart_kwh_previous_month"] is None
+
+
+async def test_covered_months_may_be_zero_and_gap_resets_coverage(history) -> None:
+    """
+    protects=un mois entièrement couvert sans session vaut 0 ; une lacune entre deux lectures ne comble pas le trou
+    fails_when=une couverture disjointe est fusionnée et valide un mois partiel
+    no_claim=couverture mesurée sur les dates de lecture, pas sur les sessions
+    """
+    history.record_coverage(
+        DEV, datetime(2026, 10, 31, tzinfo=UTC), datetime(2026, 11, 20, tzinfo=UTC)
+    )
+    history.record_coverage(
+        DEV, datetime(2026, 12, 5, tzinfo=UTC), NOW
+    )  # lacune du 20/11 au 5/12
+    assert history.meta(DEV)["covered_since"] == "2026-12-05T00:00:00+00:00"
+    totals = history.monthly_totals(DEV, NOW, True)
+    assert totals["smart_kwh_previous_month"] is None
+    history.record_coverage(
+        DEV, datetime(2026, 11, 30, tzinfo=UTC), NOW
+    )  # chevauche : étend
+    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] == 0.0
+
+
+async def test_stale_coverage_blanks_the_current_month(history) -> None:
+    """
+    protects=collectes en échec depuis plus de 2 h : le mois en cours devient null
+    fails_when=un total périmé reste présenté comme fiable
+    no_claim=tolérance de 2 h choisie, non issue de la spec
+    """
+    history.record_coverage(
+        DEV,
+        datetime(2026, 10, 31, tzinfo=UTC),
+        datetime(2026, 12, 13, 8, 0, tzinfo=UTC),
+    )
+    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] is None
+    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_previous_month"] == 0.0

@@ -537,6 +537,7 @@ async def test_sensors_publish_totals_attributes_and_size_limit(
         nodes
     )
     await _cycle(coordinator, freezer)
+    coordinator.history.record_coverage(DEV, datetime(2026, 10, 31, tzinfo=UTC), T0)
     completed = OctopusIntelligentCompletedDispatchesSensor(coordinator, DEV, "V")
     energy = OctopusIntelligentSmartChargeEnergySensor(coordinator, DEV, "V")
     outside = OctopusIntelligentSmartChargeEnergySensor(
@@ -730,3 +731,91 @@ async def test_partial_devices_list_never_authorises_s1(coordinator, freezer) ->
     api.execute_with_auth.return_value = {"data": {"devices": [_device(DEV)]}}
     await _cycle(coordinator, freezer, 31)
     assert coordinator.intelligent_client.get_completed_dispatches.await_count == 1
+
+
+async def test_empty_store_two_devices_s2_disabled_publishes_null_months(
+    coordinator, freezer
+) -> None:
+    """
+    protects=Store vide, deux appareils, S2 désactivée : totaux mensuels null (source none), jamais 0
+    fails_when=le drapeau absent est traité comme complet
+    no_claim=attribut lu sur le capteur sans enregistrement HA
+    """
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(DEV),
+        _device(DEV2),
+    ]
+    coordinator.intelligent_client.get_charging_sessions_page.side_effect = (
+        OctopusHistoryFieldDisabledError("x")
+    )
+    await _cycle(coordinator, freezer)
+    attrs = OctopusIntelligentCompletedDispatchesSensor(
+        coordinator, DEV, "V"
+    ).extra_state_attributes
+    assert attrs["smart_kwh_current_month"] is None
+    assert attrs["smart_kwh_previous_month"] is None
+
+
+async def test_first_network_failure_publishes_null_months(
+    coordinator, freezer
+) -> None:
+    """
+    protects=premier échec réseau : totaux null, pas 0
+    fails_when=aucune collecte réussie est lue comme une couverture complète
+    no_claim=panne simulée
+    """
+    coordinator.intelligent_client.get_charging_sessions_page.side_effect = (
+        OctopusConnectionError("net")
+    )
+    await _cycle(coordinator, freezer)
+    attrs = OctopusIntelligentCompletedDispatchesSensor(
+        coordinator, DEV, "V"
+    ).extra_state_attributes
+    assert attrs["smart_kwh_current_month"] is None
+    assert attrs["smart_kwh_previous_month"] is None
+
+
+async def test_s1_fallback_keeps_incomplete_flag_of_interrupted_s2(
+    coordinator, freezer
+) -> None:
+    """
+    protects=un repli S1 ne remet pas history_complete à vrai quand une pagination S2 est interrompue
+    fails_when=le drapeau d'incomplétude est effacé et le mois présenté comme fiable
+    no_claim=S1 ne couvre que ~12 h ; ce test ne dit rien de la reprise de S2 en production
+    """
+    page = coordinator.intelligent_client.get_charging_sessions_page
+    batches = iter(
+        [_page([_node(T0 - timedelta(hours=3 + i))], True, f"c{i}") for i in range(5)]
+    )
+    page.side_effect = lambda *a, **k: next(batches)
+    await _cycle(coordinator, freezer)
+    assert coordinator.history.meta(DEV)["history_complete"] is False
+    page.side_effect = OctopusHistoryFieldDisabledError("x")
+    await _cycle(coordinator, freezer, 31)
+    meta = coordinator.history.meta(DEV)
+    assert meta["history_source"] == "completed_dispatches"
+    assert meta["history_complete"] is False
+    attrs = OctopusIntelligentCompletedDispatchesSensor(
+        coordinator, DEV, "V"
+    ).extra_state_attributes
+    assert attrs["smart_kwh_current_month"] is None
+
+
+async def test_first_start_mid_month_does_not_cover_the_month(
+    coordinator, freezer
+) -> None:
+    """
+    protects=la fin de pagination depuis J-7 ne couvre pas le mois entier (CA17, section 5)
+    fails_when=décembre est présenté comme fiable alors que la lecture commence le 6/12
+    no_claim=profondeur de lecture 7 jours (spec)
+    """
+    coordinator.intelligent_client.get_charging_sessions_page.return_value = _page(
+        [_node(T0 - timedelta(hours=3))]
+    )
+    await _cycle(coordinator, freezer)
+    attrs = OctopusIntelligentCompletedDispatchesSensor(
+        coordinator, DEV, "V"
+    ).extra_state_attributes
+    assert attrs["history_complete"] is True
+    assert attrs["smart_kwh_current_month"] is None
+    assert attrs["smart_kwh_previous_month"] is None

@@ -34,6 +34,8 @@ SOURCE_S2 = "charging_sessions"
 SOURCE_S1 = "completed_dispatches"
 _TYPES = ("SMART", "BOOST", "TEST")
 _EPS = 1e-9
+# The current month is "covered" if the last complete collection is this recent.
+COVERAGE_GRACE = timedelta(hours=2)
 
 
 def store_key(entry_id: str) -> str:
@@ -328,6 +330,41 @@ class DispatchHistory:
             key=lambda s: s["start"],
         )
 
+    def record_coverage(self, device_id: str, since: datetime, until: datetime) -> None:
+        """Record that [since, until] was read completely.
+
+        A new range that overlaps or touches the known one extends it; a range
+        separated by a gap replaces it (the gap stays uncovered, never filled).
+        """
+        meta = self.meta(device_id)
+        old_since = parse_utc(meta.get("covered_since"))
+        old_until = parse_utc(meta.get("covered_until"))
+        if old_since is not None and old_until is not None and since <= old_until:
+            since = min(since, old_since)
+            until = max(until, old_until)
+        meta["covered_since"] = _iso(since)
+        meta["covered_until"] = _iso(until)
+
+    @staticmethod
+    def _month_bounds(month: tuple[int, int]) -> tuple[datetime, datetime]:
+        year, number = month
+        nxt = (year + 1, 1) if number == 12 else (year, number + 1)
+        return (
+            datetime(year, number, 1, tzinfo=LOCAL_TZ).astimezone(UTC),
+            datetime(nxt[0], nxt[1], 1, tzinfo=LOCAL_TZ).astimezone(UTC),
+        )
+
+    def _month_covered(
+        self, device_id: str, month: tuple[int, int], now: datetime
+    ) -> bool:
+        meta = self.meta(device_id)
+        since = parse_utc(meta.get("covered_since"))
+        until = parse_utc(meta.get("covered_until"))
+        if since is None or until is None:
+            return False
+        start, end = self._month_bounds(month)
+        return since <= start and until >= min(end, now) - COVERAGE_GRACE
+
     # -- windows (S3) kept 48 h to corroborate S1 records
 
     def update_windows(
@@ -512,8 +549,8 @@ class DispatchHistory:
         """Piloted kWh by local month of each interval start (charge month).
 
         A total is None when a session of that month has an unknown value, when
-        the HC prorata is unavailable (outside totals) or when the history is
-        known incomplete.
+        the HC prorata is unavailable (outside totals) or when the month is not
+        fully covered by complete collections (never 0 by default).
         """
         local_now = now.astimezone(LOCAL_TZ)
         current = (local_now.year, local_now.month)
@@ -548,10 +585,9 @@ class DispatchHistory:
                         sums[month][1] += interval["outside_kwh"]
             if session.get("smart_outside_hc_kwh") is None:
                 bad_outside.add(session_month)
-        complete = self.meta(device_id).get("history_complete") is not False
         result: dict[str, float | None] = {}
         for name, month in months.items():
-            ok = complete and month not in bad_total
+            ok = self._month_covered(device_id, month, now) and month not in bad_total
             result[f"smart_kwh_{name}"] = round(sums[month][0], 3) if ok else None
             ok_out = ok and outside_available and month not in bad_outside
             result[f"smart_outside_hc_kwh_{name}"] = (

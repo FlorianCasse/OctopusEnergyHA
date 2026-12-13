@@ -15,6 +15,21 @@ LEDGER_TYPE_POT = "POT_LEDGER"
 DEFAULT_SCAN_INTERVAL = 60
 
 INTELLIGENT_SCAN_INTERVAL = 5
+
+# Smart-charge "in progress" binary sensor: the planned windows are trusted for
+# this long after the last usable flexPlannedDispatches answer.
+DISPATCH_PLANNED_MAX_AGE_MINUTES = 60
+# currentState values that force the sensor off whatever the windows say.
+DISPATCH_BLOCKING_STATES = frozenset(
+    {
+        "BOOSTING",
+        "SMART_CONTROL_OFF",
+        "SMART_CONTROL_NOT_AVAILABLE",
+        "LOST_CONNECTION",
+        "RETIRED",
+        "PENDING_RETIREMENT",
+    }
+)
 FAN_CLUB_SCAN_INTERVAL = 15
 PREVIOUS_MONTH_OVERLAP_DAYS = 7
 

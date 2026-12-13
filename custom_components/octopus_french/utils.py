@@ -760,7 +760,7 @@ def get_tariff_rate_for_key(
             if rate:
                 return rate.get("price_ttc")
 
-    _LOGGER.debug("No tariff rate found in agreements for %s, key %s", prm_id, key)
+    _LOGGER.debug("No tariff rate found in agreements for key %s", key)
     return None
 
 

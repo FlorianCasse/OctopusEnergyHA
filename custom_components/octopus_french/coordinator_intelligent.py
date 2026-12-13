@@ -32,6 +32,7 @@ from .const import (
     HISTORY_S2_MAX_CONSECUTIVE_400,
     INTELLIGENT_SCAN_INTERVAL,
 )
+from .credit_estimate import CreditEstimate
 from .dispatch_store import (
     SOURCE_S1,
     SOURCE_S2,
@@ -46,7 +47,11 @@ from .octopus_french import (
     OctopusConnectionError,
 )
 from .repairs import async_report_api_blocked
-from .utils import get_tempo_color_for_prm, resolve_hc_schedule
+from .utils import (
+    get_tariff_rate_for_key,
+    get_tempo_color_for_prm,
+    resolve_hc_schedule,
+)
 
 if TYPE_CHECKING:
     from .octopus_french import OctopusFrenchApiClient
@@ -130,6 +135,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         # Smart-charge history (lot 2).
         self.main_coordinator = main_coordinator
         self.history = DispatchHistory(hass, config_entry.entry_id)
+        self.credit = CreditEstimate(hass, config_entry.entry_id)
         self._monotonic = time.monotonic
         self._last_collect_started: float | None = None
         self._handled_windows: set[tuple[str, str, str]] = set()
@@ -157,6 +163,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         }
         self._logged_history_state: tuple[Any, ...] | None = None
         # Per-collection results keyed by device id (internal, never exposed).
+        self._collection_device_ids: list[str] = []
         self._collection_results: dict[
             str,
             tuple[
@@ -273,8 +280,11 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
     def _ended_unhandled_windows(self, now: datetime) -> set[tuple[str, str, str]]:
         return {key for key, end in self._deadlines.items() if end <= now}
 
-    async def _async_maybe_collect_history(self, devices: list[dict[str, Any]]) -> None:
-        """Collect the history when due; a failure never fails the cycle."""
+    async def _async_maybe_collect_history(self, devices: list[dict[str, Any]]) -> bool:
+        """Collect the history when due; a failure never fails the cycle.
+
+        Returns True when a collection was attempted in this call.
+        """
         now = dt_util.utcnow()
         changed = False
         for device_id, windows in self._fresh_windows.items():
@@ -291,12 +301,13 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         if changed:
             await self.history.async_save()
         if self._manual_refresh or not self._should_collect(now):
-            return
+            return False
         self._last_collect_started = self._monotonic()
         for key in self._ended_unhandled_windows(now):
             self._handled_windows.add(key)
             del self._deadlines[key]
         device_ids = [d["id"] for d in devices if d.get("id")]
+        self._collection_device_ids = list(device_ids)
         try:
             self._collection_saw_400 = False
             self._collection_results = {}
@@ -337,6 +348,81 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             AttributeError,
         ) as err:
             _LOGGER.warning("Smart-charge history collection failed: %s", err)
+        return True
+
+    def _tariff_rates(self) -> tuple[float, float] | None:
+        """(HP, HC) rates incl. tax of the single electricity PRM, or None."""
+        data = getattr(self.main_coordinator, "data", None)
+        if not isinstance(data, dict):
+            return None
+        points = (data.get("supply_points") or {}).get("electricity") or []
+        prms = [m["prm"] for m in points if isinstance(m, dict) and m.get("prm")]
+        if len(prms) != 1:
+            return None
+        hp = get_tariff_rate_for_key(data, prms[0], "rate_peak_hours")
+        hc = get_tariff_rate_for_key(data, prms[0], "rate_off_peak_hours")
+        try:
+            return (float(hp), float(hc)) if hp is not None and hc is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _pot_balance(self) -> float | None:
+        """Current pot balance in euros, as already read by the main coordinator."""
+        data = getattr(self.main_coordinator, "data", None)
+        if not isinstance(data, dict):
+            return None
+        ledger = (data.get("ledgers") or {}).get("POT_LEDGER") or {}
+        cents = ledger.get("balance")
+        try:
+            return float(cents) / 100 if cents is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    async def _async_update_credit_estimate(self, collected: bool) -> None:
+        """Fold the history into the credit estimate; never fails the cycle."""
+        now = dt_util.utcnow()
+        try:
+            # update() first: "late balance" needs the previous cycle's collection.
+            self.credit.update(
+                list(self.history.data["sessions"].values()),
+                now,
+                self.hc_schedule(),
+                self._tariff_rates(),
+                self._pot_balance(),
+            )
+            if collected is True:
+                # Success = the source really delivered: S1, or S2 without error.
+                # An S2 attempt that failed (e.g. complexity, retried reduced next
+                # slot) leaves its "s2_*" path but with a failure: not a success.
+                # Every expected vehicle must have been fully read: a device
+                # with no result (device-specific error) or path "none", an S2
+                # attempt with a failure, or an incomplete S2 (page without
+                # cursor) is partial coverage, not a success.
+                expected = self._collection_device_ids
+                results = [self._collection_results.get(d) for d in expected]
+
+                def _covered(device_id: str, result: Any) -> bool:
+                    if result is None:
+                        return False
+                    if result[0] == "s1":
+                        return True
+                    return (
+                        result[0].startswith("s2")
+                        and result[1] is None
+                        and self.history.meta(device_id).get("history_complete") is True
+                    )
+
+                ok = bool(expected) and all(
+                    _covered(d, r) for d, r in zip(expected, results, strict=True)
+                )
+                self.credit.note_collection(
+                    now,
+                    ok,
+                    via_s1_only=ok and all(r[0] == "s1" for r in results if r),
+                )
+            await self.credit.async_save()
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as err:
+            _LOGGER.warning("Credit estimate not updated: %s", err)
 
     def _count_bad_requests(self) -> None:
         """Consecutive collections in HTTP 400: any other outcome resets the run."""
@@ -706,7 +792,8 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 },
                 "boost_refusal_reasons": [],
             }
-            await self._async_maybe_collect_history(devices)
+            collected = await self._async_maybe_collect_history(devices)
+            await self._async_update_credit_estimate(collected)
             return result
         except OctopusAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err

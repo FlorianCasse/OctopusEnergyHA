@@ -46,6 +46,13 @@ DISPATCH_BLOCKING_STATES = frozenset(
         "PENDING_RETIREMENT",
     }
 )
+# Estimated pot credit (lot 4, estimation mode): flat rule in EUR per piloted kWh.
+CREDIT_ESTIMATE_FLAT_EUR_PER_KWH = 0.08
+# The cumul starts at the first observation, never before this local date.
+CREDIT_ESTIMATE_START_DATE = "2026-12-13"
+# completedDispatches (S1) only serves about this many hours back: a longer
+# silence between two successful collections may have lost sessions.
+CREDIT_ESTIMATE_S1_WINDOW_HOURS = 12
 FAN_CLUB_SCAN_INTERVAL = 15
 PREVIOUS_MONTH_OVERLAP_DAYS = 7
 

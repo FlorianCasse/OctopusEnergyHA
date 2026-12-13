@@ -885,6 +885,7 @@ Définit l'heure de fin de charge souhaitée.
 | **Smart-charges terminées** | `sensor.<véhicule>_smart_charges_terminees` | Dernière recharge pilotée ; historique en attributs (diagnostic) |
 | **Énergie smart-charge** | `sensor.<véhicule>_energie_smart_charge` | Cumul kWh des recharges pilotées |
 | **Énergie smart-charge hors HC** | `sensor.<véhicule>_energie_smart_charge_hors_hc` | Cumul kWh hors heures creuses ; seulement si un seul PRM avec heures creuses connues |
+| **Crédit cagnotte estimé mois en cours** | `sensor.credit_cagnotte_estime_mois_en_cours` (nom selon la langue) | Estimation (0,08 €/kWh à plat) du crédit des smart-charges du mois, cumul persistant depuis le 13/12/2026 ; variante tarifs HP/HC, solde cagnotte réel et diagnostic de collecte en attributs |
 
 ### 🔌 Codes d'État
 

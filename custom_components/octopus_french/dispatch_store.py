@@ -8,6 +8,7 @@ skipped, never repaired, and a partial answer never erases or invents data.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import math
 from datetime import UTC, date, datetime, time, timedelta
@@ -19,6 +20,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     DOMAIN,
+    HISTORY_ATTR_MAX_BYTES,
     HISTORY_ATTR_SESSIONS,
     HISTORY_MAX_SESSIONS,
     HISTORY_RETENTION_DAYS,
@@ -34,8 +36,6 @@ SOURCE_S2 = "charging_sessions"
 SOURCE_S1 = "completed_dispatches"
 _TYPES = ("SMART", "BOOST", "TEST")
 _EPS = 1e-9
-# The current month is "covered" if the last complete collection is this recent.
-COVERAGE_GRACE = timedelta(hours=2)
 
 
 def store_key(entry_id: str) -> str:
@@ -182,13 +182,21 @@ def normalise_completed_dispatch(
 # --- Off-peak prorata ---------------------------------------------------------
 
 
-def _local_to_utc(day: date, clock: str) -> datetime | None:
+def _local_to_utc(day: date, clock: str) -> list[datetime]:
+    """UTC instants of a local wall time: two when the clock repeats it (autumn)."""
     try:
         hours, minutes = clock.split(":")[:2]
-        local = datetime.combine(day, time(int(hours), int(minutes)), tzinfo=LOCAL_TZ)
+        wall = time(int(hours), int(minutes))
     except (ValueError, IndexError, AttributeError):
-        return None
-    return local.astimezone(UTC)
+        return []
+    return sorted(
+        {
+            datetime.combine(day, wall, tzinfo=LOCAL_TZ)
+            .replace(fold=fold)
+            .astimezone(UTC)
+            for fold in (0, 1)
+        }
+    )
 
 
 def outside_hc_fraction(
@@ -196,8 +204,8 @@ def outside_hc_fraction(
 ) -> float:
     """Share of [start, end) outside the HC ranges, by duration (local time).
 
-    The interval is cut at every HC boundary (built per local day, so DST
-    changes are handled) and each segment is classified at its midpoint.
+    The interval is cut at every HC boundary (built per local day, both
+    occurrences of a repeated autumn hour, so DST changes are handled) and each segment is classified at its midpoint.
     """
     total = (end - start).total_seconds()
     if total <= 0:
@@ -206,13 +214,23 @@ def outside_hc_fraction(
     first = start.astimezone(LOCAL_TZ).date() - timedelta(days=1)
     last = end.astimezone(LOCAL_TZ).date() + timedelta(days=1)
     points = {start, end}
+    # Clock changes (whole UTC hours): without a cut there a segment could
+    # straddle the repeated or skipped hour and be classified at a wrong midpoint.
+    probe = start.replace(minute=0, second=0, microsecond=0)
+    while probe < end:
+        following = probe + timedelta(hours=1)
+        if probe.astimezone(LOCAL_TZ).utcoffset() != following.astimezone(
+            LOCAL_TZ
+        ).utcoffset() and (start < following < end):
+            points.add(following)
+        probe = following
     day = first
     while day <= last:
         for slot in schedule.get("ranges") or []:
             for edge in ("start", "end"):
-                boundary = _local_to_utc(day, str(slot.get(edge)))
-                if boundary is not None and start < boundary < end:
-                    points.add(boundary)
+                for boundary in _local_to_utc(day, str(slot.get(edge))):
+                    if start < boundary < end:
+                        points.add(boundary)
         day += timedelta(days=1)
     ordered = sorted(points)
     outside = 0.0
@@ -344,6 +362,9 @@ class DispatchHistory:
             until = max(until, old_until)
         meta["covered_since"] = _iso(since)
         meta["covered_until"] = _iso(until)
+        dirty = parse_utc(meta.get("dirty_from"))
+        if dirty is not None and since <= dirty:
+            meta.pop("dirty_from", None)
 
     @staticmethod
     def _month_bounds(month: tuple[int, int]) -> tuple[datetime, datetime]:
@@ -354,6 +375,15 @@ class DispatchHistory:
             datetime(nxt[0], nxt[1], 1, tzinfo=LOCAL_TZ).astimezone(UTC),
         )
 
+    def mark_collecting(self, device_id: str, now: datetime) -> None:
+        """A collection starts: data after the covered frontier is unconfirmed.
+
+        Cleared only by a complete read reaching back to this point.
+        """
+        meta = self.meta(device_id)
+        if meta.get("dirty_from") is None:
+            meta["dirty_from"] = meta.get("covered_until") or _iso(now)
+
     def _month_covered(
         self, device_id: str, month: tuple[int, int], now: datetime
     ) -> bool:
@@ -363,7 +393,14 @@ class DispatchHistory:
         if since is None or until is None:
             return False
         start, end = self._month_bounds(month)
-        return since <= start and until >= min(end, now) - COVERAGE_GRACE
+        # A closed month needs coverage up to its midnight; the current one is
+        # kept valid between collections unless a collection is unconfirmed.
+        if since > start or (end <= now and until < end):
+            return False
+        # An open pagination or failed collection invalidates every month it
+        # touches (those ending after the first unconfirmed instant).
+        dirty = parse_utc(meta.get("dirty_from"))
+        return dirty is None or end <= dirty
 
     # -- windows (S3) kept 48 h to corroborate S1 records
 
@@ -401,12 +438,16 @@ class DispatchHistory:
         self.data["windows"][device_id] = list(kept.values())
         return before != {(w["start"], w["type"], w["end"]) for w in kept.values()}
 
-    def _corroborated_smart(self, session: dict[str, Any]) -> bool:
+    def _corroborated_smart(self, session: dict[str, Any], now: datetime) -> bool:
         start, end = parse_utc(session["start"]), parse_utc(session["end"])
         if start is None or end is None:
             return False
         smart = boost = False
+        floor = now - timedelta(hours=HISTORY_WINDOW_RETENTION_HOURS)
         for window in self.data["windows"].get(session["device_id"], []):
+            seen = parse_utc(window.get("seen"))
+            if seen is None or seen <= floor:
+                continue  # expired: also applies to windows reloaded from the Store
             w0, w1 = parse_utc(window.get("start")), parse_utc(window.get("end"))
             if w0 is None or w1 is None:
                 continue
@@ -438,6 +479,9 @@ class DispatchHistory:
                 continue
             device_id = incoming["device_id"]
             key = session_key(device_id, start)
+            floor = parse_utc(self.meta(device_id).get("purged_before"))
+            if floor is not None and start <= floor and key not in stored:
+                continue  # purged or evicted: never credited or notified twice
             if incoming["source"] == SOURCE_S1:
                 if any(
                     s["source"] == SOURCE_S2
@@ -450,7 +494,7 @@ class DispatchHistory:
                 # null stays UNKNOWN even under a SMART window.
                 if incoming.get(
                     "session_energy_kwh"
-                ) is not None and self._corroborated_smart(incoming):
+                ) is not None and self._corroborated_smart(incoming, now):
                     incoming = {**incoming, "type": "SMART"}
             existing = stored.get(key)
             if existing is None:
@@ -527,16 +571,34 @@ class DispatchHistory:
             6,
         )
 
+    def _forget(self, key: str) -> None:
+        """Delete a session and remember how far back deletions went."""
+        session = self.data["sessions"].pop(key)
+        meta = self.meta(session["device_id"])
+        start = parse_utc(session["start"])
+        known = parse_utc(meta.get("purged_before"))
+        if start is not None and (known is None or start > known):
+            meta["purged_before"] = _iso(start)
+
     def purge(self, now: datetime) -> None:
         """Drop sessions older than 400 days, then the oldest beyond 2000."""
         sessions = self.data["sessions"]
         limit = _iso(now - timedelta(days=HISTORY_RETENTION_DAYS))
         for key in [k for k, s in sessions.items() if s["start"] < limit]:
-            del sessions[key]
+            self._forget(key)
         excess = len(sessions) - HISTORY_MAX_SESSIONS
         if excess > 0:
             for key in sorted(sessions, key=lambda k: sessions[k]["start"])[:excess]:
-                del sessions[key]
+                self._forget(key)
+        # Age purge also bars re-ingestion of anything older than the limit.
+        floor = parse_utc(limit)
+        for device_id in {s["device_id"] for s in sessions.values()} | set(
+            self.data["meta"]
+        ):
+            meta = self.meta(device_id)
+            known = parse_utc(meta.get("purged_before"))
+            if floor is not None and (known is None or floor > known):
+                meta["purged_before"] = _iso(floor)
 
     # -- read side
 
@@ -552,9 +614,16 @@ class DispatchHistory:
     def sessions_attribute(self, device_id: str) -> list[dict[str, Any]]:
         """The last sessions (newest first), without the derived intervals."""
         recent = self.device_sessions(device_id)[-HISTORY_ATTR_SESSIONS:]
-        return [
+        result = [
             {k: v for k, v in s.items() if k != "piloted"} for s in reversed(recent)
         ]
+        # Bound the serialized size (recorder limit); full detail stays in the Store.
+        while result and (
+            len(json.dumps(result, separators=(",", ":"), default=str))
+            > HISTORY_ATTR_MAX_BYTES
+        ):
+            result.pop()
+        return result
 
     def monthly_totals(
         self, device_id: str, now: datetime, outside_available: bool

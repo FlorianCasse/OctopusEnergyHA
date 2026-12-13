@@ -1064,3 +1064,26 @@ async def test_global_quota_error_still_stops_the_whole_pass(
     )
     await _cycle(coordinator, freezer)
     assert _s2_calls(coordinator) == 1
+
+
+async def test_open_pagination_blanks_the_month_despite_previous_coverage(
+    coordinator, freezer
+) -> None:
+    """
+    protects=collecte complète puis pagination ouverte (5 pages) : le mois en cours publie null, pas les kWh partiels
+    fails_when=la couverture précédente reste acceptée pendant que history_complete est faux
+    no_claim=pages simulées ; mois précédent non évalué ici
+    """
+    page = coordinator.intelligent_client.get_charging_sessions_page
+    page.return_value = _page([_node(T0 - timedelta(hours=3))])
+    await _cycle(coordinator, freezer)
+    sensor = OctopusIntelligentCompletedDispatchesSensor(coordinator, DEV, "V")
+    assert sensor.extra_state_attributes["history_complete"] is True
+    batches = iter(
+        [_page([_node(T0 - timedelta(hours=4 + i))], True, f"c{i}") for i in range(5)]
+    )
+    page.side_effect = lambda *a, **k: next(batches)
+    await _cycle(coordinator, freezer, 31)
+    attrs = sensor.extra_state_attributes
+    assert attrs["history_complete"] is False
+    assert attrs["smart_kwh_current_month"] is None

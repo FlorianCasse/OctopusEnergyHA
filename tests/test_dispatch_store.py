@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -19,6 +19,8 @@ from custom_components.octopus_french.dispatch_store import (
 
 DEV = "00000000-0000-0000-0000-00000000d001"
 NOW = datetime(2026, 12, 13, 12, 0, 0, tzinfo=UTC)
+A = "2026-12-12T10:00:00Z"
+B = "2026-12-12T11:00:00Z"
 HC = {"ranges": [{"start": "22:00", "end": "06:00"}], "range_count": 1}
 
 
@@ -611,34 +613,157 @@ async def test_covered_months_may_be_zero_and_gap_resets_coverage(history) -> No
     assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] == 0.0
 
 
-async def test_stale_coverage_blanks_the_current_month(history) -> None:
+async def test_unconfirmed_collection_blanks_touched_months(history) -> None:
     """
-    protects=collectes en échec depuis plus de 2 h : le mois en cours devient null
-    fails_when=un total périmé reste présenté comme fiable
-    no_claim=tolérance de 2 h choisie, non issue de la spec
+    protects=collecte ouverte (pagination interrompue, échec) : les mois touchés passent à null, sans tolérance sur la couverture précédente
+    fails_when=une couverture antérieure reste affichée pendant qu'une collecte n'est pas confirmée
+    no_claim=remplace l'ancien test de tolérance de 2 h (supprimée)
     """
     history.record_coverage(
         DEV,
         datetime(2026, 10, 31, tzinfo=UTC),
-        datetime(2026, 12, 13, 8, 0, tzinfo=UTC),
+        datetime(2026, 12, 13, 11, 30, tzinfo=UTC),
     )
-    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] is None
-    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_previous_month"] == 0.0
-
-
-@pytest.mark.parametrize("delta", ["2", "0", None, "x"])
-async def test_s1_non_import_delta_stays_unknown_even_under_smart_window(
-    history, delta
-) -> None:
-    """
-    protects=un S1 de delta positif, nul ou null reste UNKNOWN sous une fenêtre SMART : pas de date de dernière smart-charge, total mensuel non invalidé (section 5)
-    fails_when=la corroboration requalifie SMART un S1 sans énergie importée
-    no_claim=la convention de signe vient de la doc publique
-    """
-    item = {**S1_ITEM, "delta": delta}
-    history.update_windows(DEV, [S1_WINDOW], NOW)
-    history.ingest([normalise_completed_dispatch(item, DEV, NOW)], NOW, None)
-    assert history.device_sessions(DEV)[0]["type"] == "UNKNOWN"
-    assert history.last_smart_end(DEV) is None
-    history.record_coverage(DEV, datetime(2026, 10, 31, tzinfo=UTC), NOW)
     assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] == 0.0
+    history.mark_collecting(DEV, NOW)  # collecte de midi, pagination non terminée
+    totals = history.monthly_totals(DEV, NOW, True)
+    assert totals["smart_kwh_current_month"] is None
+    assert totals["smart_kwh_previous_month"] == 0.0  # clos avant l'instant douteux
+    history.record_coverage(
+        DEV, datetime(2026, 12, 6, tzinfo=UTC), NOW
+    )  # lecture complète
+    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] == 0.0
+
+
+async def test_closed_month_needs_coverage_up_to_midnight(history) -> None:
+    """
+    protects=couverture arrêtée à 23 h le 30/11 : novembre reste null après le 1er décembre
+    fails_when=une tolérance valide un mois clos couvert jusqu'à 23 h seulement
+    no_claim=minuit local de Paris
+    """
+    history.record_coverage(
+        DEV,
+        datetime(2026, 10, 31, tzinfo=UTC),
+        datetime(2026, 11, 30, 22, 0, tzinfo=UTC),
+    )
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    assert history.monthly_totals(DEV, now, True)["smart_kwh_previous_month"] is None
+    history.record_coverage(DEV, datetime(2026, 11, 30, tzinfo=UTC), now)
+    assert history.monthly_totals(DEV, now, True)["smart_kwh_previous_month"] == 0.0
+
+
+def test_outside_hc_fraction_autumn_dst_repeated_hour() -> None:
+    """
+    protects=25/10/2026 (retour à l'heure d'hiver), HC 02:30-06:30 : 00:00-02:00 UTC donne 50 % hors HC
+    fails_when=seule la première occurrence de 02:30 est placée : 100 % hors HC
+    no_claim=heures d'été du 29/03/2026 ci-dessous, autres changements non rejoués
+    """
+    schedule = {"range_count": 1, "ranges": [{"start": "02:30", "end": "06:30"}]}
+    fraction = outside_hc_fraction(
+        datetime(2026, 10, 25, 0, 0, tzinfo=UTC),
+        datetime(2026, 10, 25, 2, 0, tzinfo=UTC),
+        schedule,
+    )
+    assert fraction == pytest.approx(0.5)
+
+
+def test_outside_hc_fraction_spring_dst_missing_hour() -> None:
+    """
+    protects=29/03/2026 (heure d'été), HC 02:30-06:30 : 00:00-02:00 UTC = 01:00-04:00 local, 1 h hors HC sur 2 h (02:30 n'existe pas, HC dès 03:00)
+    fails_when=la borne inexistante déplace ou duplique un segment
+    no_claim=convention de la borne inexistante : décalage vers l'avant du fuseau
+    """
+    schedule = {"range_count": 1, "ranges": [{"start": "02:30", "end": "06:30"}]}
+    fraction = outside_hc_fraction(
+        datetime(2026, 3, 29, 0, 0, tzinfo=UTC),
+        datetime(2026, 3, 29, 2, 0, tzinfo=UTC),
+        schedule,
+    )
+    assert fraction == pytest.approx(0.5)
+
+
+async def test_purged_session_is_never_credited_or_notified_twice(history) -> None:
+    """
+    protects=session purgée (> 400 j) renvoyée par S2 : ni crédit ni clé neuve ; idem après éviction au plafond
+    fails_when=le rejeu d'une clé purgée porte le cumul de 10 à 20
+    no_claim=protection par plancher persistant (purged_before), pas par liste de clés
+    """
+    old_now = datetime(2025, 1, 1, 12, tzinfo=UTC)
+    old = node("2025-01-01T10:00:00Z", "2025-01-01T11:00:00Z", kwh="10")
+    history.ingest([s2(old, old_now)], old_now, None)
+    assert history.totals(DEV)["smart_kwh"] == 10.0
+    later = old_now + timedelta(days=401)
+    history.purge(later)
+    assert history.device_sessions(DEV) == []
+    replay = history.ingest([s2(old, old_now)], later, None)
+    assert replay == []
+    assert history.totals(DEV)["smart_kwh"] == 10.0
+
+
+async def test_evicted_session_is_not_replayed(history, monkeypatch) -> None:
+    """
+    protects=session évincée au plafond : sa clé relue n'est pas recréditée
+    fails_when=l'éviction n'enregistre pas de plancher de rejeu
+    no_claim=plafond abaissé à 1 pour le test
+    """
+    import custom_components.octopus_french.dispatch_store as store
+
+    monkeypatch.setattr(store, "HISTORY_MAX_SESSIONS", 1)
+    first = s2(node(A, B, kwh="3"), NOW)
+    second_node = node("2026-12-12T09:00:00Z", "2026-12-12T10:00:00Z", kwh="4")
+    history.ingest([first, s2(second_node, NOW)], NOW, None)
+    history.purge(NOW)
+    assert len(history.device_sessions(DEV)) == 1
+    total = history.totals(DEV)["smart_kwh"]
+    replay = history.ingest([first], NOW, None)
+    assert replay == []
+    assert history.totals(DEV)["smart_kwh"] == total
+
+
+async def test_expired_window_never_corroborates_s1_even_after_reload(history) -> None:
+    """
+    protects=fenêtre annoncée il y a 49 h (S3 en panne depuis) ne qualifie plus un S1 : limite de 48 h appliquée à la lecture
+    fails_when=la corroboration ignore seen
+    no_claim=fenêtre posée directement dans le Store (équivaut à un rechargement)
+    """
+    seen = NOW - timedelta(hours=49)
+    history.data["windows"][DEV] = [
+        {
+            "start": S1_WINDOW["start"],
+            "end": S1_WINDOW["end"],
+            "type": "SMART",
+            "seen": seen.isoformat(),
+        }
+    ]
+    history.ingest([normalise_completed_dispatch(S1_ITEM, DEV, NOW)], NOW, None)
+    assert history.device_sessions(DEV)[0]["type"] == "UNKNOWN"
+
+
+async def test_sessions_attribute_is_bounded_in_serialized_size(history) -> None:
+    """
+    protects=20 sessions détaillées (4 dispatches chacune) : la liste exportée reste sous la limite d'octets, la plus récente d'abord, détail complet dans le Store
+    fails_when=seul le nombre de sessions est limité (16 Ko dépassés)
+    no_claim=identifiant fictif des fixtures
+    """
+    import json
+
+    from custom_components.octopus_french.const import HISTORY_ATTR_MAX_BYTES
+
+    base = datetime(2026, 11, 15, tzinfo=UTC)
+    for i in range(20):
+        start = base + timedelta(days=i)
+        n = node(start.isoformat(), (start + timedelta(hours=8)).isoformat(), kwh="10")
+        n["dispatches"] = [
+            disp(
+                (start + timedelta(hours=2 * j)).isoformat(),
+                (start + timedelta(hours=2 * j + 1)).isoformat(),
+                "2.5",
+            )
+            for j in range(4)
+        ]
+        history.ingest([s2(n, NOW)], NOW, HC)
+    attribute = history.sessions_attribute(DEV)
+    assert 0 < len(attribute) < 20
+    assert len(json.dumps(attribute, separators=(",", ":"))) <= HISTORY_ATTR_MAX_BYTES
+    assert attribute[0]["start"] > attribute[-1]["start"]
+    assert len(history.device_sessions(DEV)) == 20

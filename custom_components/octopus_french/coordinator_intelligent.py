@@ -305,6 +305,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self, device_id: str, now: datetime, single_device: bool
     ) -> None:
         meta = self.history.meta(device_id)
+        self.history.mark_collecting(device_id, now)
         if not self._s2_disabled:
             try:
                 await self._collect_s2(device_id, now)

@@ -533,8 +533,24 @@ class _Resp:
 
 @pytest.mark.parametrize(
     "bad_body",
-    [None, ["not", "an", "object"], json.JSONDecodeError("trunc", "{", 1)],
-    ids=["json-null", "json-list", "truncated-json"],
+    [
+        None,
+        ["not", "an", "object"],
+        json.JSONDecodeError("trunc", "{", 1),
+        {"errors": [None]},
+        {"errors": None},
+        {"errors": "boom"},
+        {"errors": [{"extensions": "x", "message": 7}]},
+    ],
+    ids=[
+        "json-null",
+        "json-list",
+        "truncated-json",
+        "errors-null-item",
+        "errors-null",
+        "errors-string",
+        "errors-odd-item",
+    ],
 )
 async def test_unreadable_s3_response_is_isolated_per_device(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory, bad_body

@@ -100,7 +100,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 await entry.runtime_data.coordinator.async_request_refresh()
                 intelligent = entry.runtime_data.intelligent_coordinator
                 if intelligent is not None:
-                    await intelligent.async_request_refresh()
+                    await intelligent.async_manual_refresh()
                 fan_club = entry.runtime_data.fan_club_coordinator
                 if fan_club is not None:
                     await fan_club.async_request_refresh()

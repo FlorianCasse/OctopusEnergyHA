@@ -974,3 +974,47 @@ async def test_400_series_is_broken_by_another_outcome(coordinator, freezer) -> 
     assert coordinator._s2_disabled is False
     await _cycle(coordinator, freezer, 31)
     assert coordinator._s2_disabled is True
+
+
+async def test_manual_refresh_at_30_min_never_collects_with_shifted_cycle(
+    coordinator, freezer
+) -> None:
+    """
+    protects=force_update à +30 min alors que le cycle périodique est décalé à +32 min ne lance pas S2 et ne réinitialise pas le délai (CA19)
+    fails_when=un rafraîchissement manuel qui tombe sur l'échéance de 30 min déclenche la collecte
+    no_claim=force_update simulé par async_manual_refresh ; le service lui-même est couvert par test_fan_club
+    """
+    await _cycle(coordinator, freezer)  # démarrage : 1 collecte
+    freezer.tick(timedelta(minutes=30))
+    await coordinator.async_manual_refresh()
+    assert _s2_calls(coordinator) == 1
+    assert coordinator._manual_refresh is False
+    await _cycle(coordinator, freezer, 2)  # cycle périodique à +32 min
+    assert _s2_calls(coordinator) == 2
+
+
+async def test_force_update_service_goes_through_manual_refresh(
+    hass: HomeAssistant, coordinator
+) -> None:
+    """
+    protects=le service force_update utilise le rafraîchissement manuel du coordinateur Intelligent
+    fails_when=le service appelle async_request_refresh et peut lancer une collecte
+    no_claim=entrée de configuration simulée, coordinateurs remplacés par des mocks
+    """
+    from homeassistant.config_entries import ConfigEntryState
+
+    from custom_components.octopus_french import async_setup
+
+    await async_setup(hass, {})
+    entry = coordinator.config_entry
+    manual = AsyncMock()
+    coordinator.async_manual_refresh = manual
+    coordinator.async_request_refresh = AsyncMock()
+    main = SimpleNamespace(async_request_refresh=AsyncMock())
+    entry.runtime_data = SimpleNamespace(
+        coordinator=main, intelligent_coordinator=coordinator, fan_club_coordinator=None
+    )
+    object.__setattr__(entry, "state", ConfigEntryState.LOADED)
+    await hass.services.async_call(DOMAIN, "force_update", blocking=True)
+    manual.assert_awaited_once()
+    coordinator.async_request_refresh.assert_not_called()

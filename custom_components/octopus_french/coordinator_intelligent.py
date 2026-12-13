@@ -122,6 +122,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._s2_reduced = False
         self._s2_400_count = 0
         self._collection_saw_400 = False
+        self._manual_refresh = False
         self._devices_complete = True
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
@@ -245,7 +246,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     self._deadlines[key] = end
         if changed:
             await self.history.async_save()
-        if not self._should_collect(now):
+        if self._manual_refresh or not self._should_collect(now):
             return
         self._last_collect_started = self._monotonic()
         for key in self._ended_unhandled_windows(now):
@@ -410,6 +411,14 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             meta["history_complete"] = True
         # S1 serves the last ~12 h: it only covers that range.
         self.history.record_coverage(device_id, now - timedelta(hours=12), now)
+
+    async def async_manual_refresh(self) -> None:
+        """Refresh on demand (force_update): never starts a history collection."""
+        self._manual_refresh = True
+        try:
+            await self.async_refresh()
+        finally:
+            self._manual_refresh = False
 
     async def async_refresh_devices(self) -> None:
         """Refresh only device list, not all coordinator data."""

@@ -1448,3 +1448,174 @@ async def test_bad_request_diagnostic_is_final_after_the_count(
     assert diag["s2_disabled"] is True
     assert diag["s2_disabled_reason"] == "bad_request"
     assert diag["s2_failures"][0]["kind"] == "bad_request"
+
+
+# --- Lot 2b, revue tour 2 ------------------------------------------------------
+
+
+class _HttpResp(_Resp):
+    def __init__(self, status: int, text: str) -> None:
+        super().__init__(None)
+        self.status = status
+        self.headers: dict[str, str] = {}
+        self._text = text
+
+    async def text(self) -> str:
+        return self._text
+
+
+async def test_http_400_body_is_never_logged_but_code_and_path_are_kept(
+    hass, hass_storage, freezer, caplog
+) -> None:
+    """
+    protects=vrai HTTP 400 sur S2 dont le corps reprend un numéro de compte : l'identifiant sentinelle est absent de TOUS les logs (toutes les tentatives), le code et le chemin sont conservés dans la cause
+    fails_when=_async_execute journalise le corps (500 premiers caractères) d'un HTTP non 200 pour une requête d'historique
+    no_claim=transport HTTP simulé ; les requêtes hors historique journalisent toujours le corps
+    """
+    secret = "A-55501234"
+    body = json.dumps(
+        {
+            "errors": [
+                {
+                    "message": f"Cannot query field x on {secret}",
+                    "path": ["devices", 0, "chargingSessions"],
+                    "extensions": {"errorCode": "KT-CT-1234"},
+                }
+            ]
+        }
+    )
+
+    def post(url, json=None, **_kw):
+        query = json["query"]
+        if "query devices" in query:
+            return _Resp({"data": {"devices": [_device()]}})
+        if "vehicleChargingPreferences" in query:
+            return _Resp({"data": {"vehicleChargingPreferences": {}}})
+        if "flexPlannedDispatches" in query:
+            return _Resp({"data": {"flexPlannedDispatches": []}})
+        return _HttpResp(400, body)
+
+    coord, api = await _real_client_coordinator(hass, freezer, post)
+    with caplog.at_level("DEBUG"):
+        await coord.async_refresh()
+        assert coord.last_update_success is True
+        cause = coord.history_diagnostics["s2_failures"][0]
+        assert cause["kind"] == "bad_request"
+        assert cause["codes"] == ["KT-CT-1234"]
+        assert cause["paths"] == ["devices.[].chargingSessions"]
+    assert secret not in caplog.text
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        api._session.post = MagicMock(side_effect=lambda *a, **k: _HttpResp(400, body))
+        with pytest.raises(OctopusConnectionError):
+            await api.execute_with_auth("query x { y }")
+    assert secret in caplog.text
+
+
+async def test_quota_error_keeps_the_pause_without_the_raw_message(
+    hass, hass_storage, freezer, caplog
+) -> None:
+    """
+    protects=KT-CT-1199 en HTTP 200 sur S1/S2 avec un compte dans le message : pause active, collecte arrêtée, compte absent des logs et de l'exception
+    fails_when=OctopusRateLimitError embarque le message brut et le warning de collecte l'affiche
+    no_claim=transport simulé ; la requête hors historique garde son message
+    """
+    from custom_components.octopus_french.octopus_french import RATE_LIMIT_ERROR_CODE
+
+    secret = "A-77712345"
+    limited = {
+        "errors": [
+            {
+                "message": f"Too many requests for {secret}",
+                "extensions": {"errorCode": RATE_LIMIT_ERROR_CODE},
+            }
+        ]
+    }
+
+    def post(url, json=None, **_kw):
+        query = json["query"]
+        if "query devices" in query:
+            return _Resp({"data": {"devices": [_device()]}})
+        if "vehicleChargingPreferences" in query:
+            return _Resp({"data": {"vehicleChargingPreferences": {}}})
+        if "flexPlannedDispatches" in query:
+            return _Resp({"data": {"flexPlannedDispatches": []}})
+        return _Resp(limited)
+
+    coord, api = await _real_client_coordinator(hass, freezer, post)
+    with caplog.at_level("DEBUG"):
+        await coord.async_refresh()
+    assert coord.last_update_success is True
+    assert api.pause_remaining > 0
+    assert secret not in caplog.text
+    assert coord.intelligent_client.api_client is api
+    # Not S1: the whole collection stopped on the quota error.
+    assert coord.history_diagnostics["path"] is None
+
+
+async def test_first_s1_fallback_after_s2_import_announces_only_the_new_charge(
+    hass, coordinator, freezer
+) -> None:
+    """
+    protects=S2 (import terminé) -> S1 -> S2 : la charge démarrée après la couverture S2 déclenche exactement UN événement (depuis S1), la charge ancienne rapportée par S1 reste silencieuse, et le retour de S2 qui absorbe la session ne ré-émet pas
+    fails_when=la notification de la nouvelle charge est perdue au premier repli, une ancienne charge est annoncée, ou S2 doublonne l'événement
+    no_claim=sessions simulées ; la couverture S2 est son curseur de dernière collecte complète
+    """
+    events = _events(hass)
+    page = coordinator.intelligent_client.get_charging_sessions_page
+    page.return_value = _page([_node(T0 - timedelta(days=2))])
+    await _cycle(coordinator, freezer)  # S2 import complete at T0
+    assert coordinator.history.meta(DEV)["initialized"] is True
+    page.side_effect = OctopusHistoryError("x", ("KT-CT-7899",), ())
+    new_start = T0 + timedelta(minutes=5)
+    coordinator.intelligent_client.get_completed_dispatches.return_value = [
+        {
+            "start": (T0 - timedelta(hours=5)).isoformat(),
+            "end": (T0 - timedelta(hours=4)).isoformat(),
+            "delta": "-3.0",
+            "meta": None,
+        },
+        {
+            "start": new_start.isoformat(),
+            "end": (new_start + timedelta(minutes=15)).isoformat(),
+            "delta": "-4.0",
+            "meta": None,
+        },
+    ]
+    await _cycle(coordinator, freezer, 31)
+    await hass.async_block_till_done()
+    assert len(events) == 1
+    assert events[0]["start"].startswith(new_start.strftime("%Y-%m-%dT%H:%M"))
+    page.side_effect = None
+    page.return_value = _page(
+        [_node(T0 - timedelta(days=2)), _node(new_start, kind="SMART")]
+    )
+    await _cycle(coordinator, freezer, 31)
+    await hass.async_block_till_done()
+    assert len(events) == 1
+
+
+async def test_cause_keeps_the_s2_mode_actually_tried(
+    coordinator, freezer, caplog
+) -> None:
+    """
+    protects=complexité en mode complet, puis KT-CT-7899 en mode réduit avec repli S1 : cause, warning et diagnostic indiquent s2_reduced pour la seconde, s2_full pour la première
+    fails_when=le warning ou la cause d'un repli S1 ne distingue pas le mode S2 réellement tenté
+    no_claim=erreurs simulées
+    """
+    page = coordinator.intelligent_client.get_charging_sessions_page
+    page.side_effect = OctopusHistoryComplexityError("KT-CT-1188", ("KT-CT-1188",), ())
+    with caplog.at_level("WARNING"):
+        await _cycle(coordinator, freezer)
+        assert coordinator.history_diagnostics["s2_failures"][0]["mode"] == "s2_full"
+        page.side_effect = OctopusHistoryError("x", ("KT-CT-7899",), ())
+        await _cycle(coordinator, freezer, 31)
+    cause = coordinator.history_diagnostics["s2_failures"][0]
+    assert cause["mode"] == "s2_reduced"
+    assert cause["codes"] == ["KT-CT-7899"]
+    assert coordinator.history_diagnostics["path"] == "s1"
+    messages = [
+        r.getMessage() for r in caplog.records if "history: paths=" in r.getMessage()
+    ]
+    assert "s2_full:complexity" in messages[0]
+    assert "s2_reduced:error[KT-CT-7899]" in messages[-1]

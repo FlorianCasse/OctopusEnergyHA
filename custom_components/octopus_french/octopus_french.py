@@ -1,6 +1,7 @@
 """API client for OctopusFrench Energy."""
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -24,8 +25,60 @@ class OctopusAuthError(Exception):
     """Raised when authentication fails due to invalid credentials."""
 
 
+_PATH_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_CODE_PART = re.compile(r"KT-[A-Z]{2}-\d{1,6}")
+
+
+def safe_error_code(code: Any) -> str | None:
+    """Return a Kraken error code only when it has the documented shape."""
+    return code if isinstance(code, str) and _CODE_PART.fullmatch(code) else None
+
+
+def safe_error_path(path: Any) -> str | None:
+    """Render a GraphQL error path ("devices.[].chargingSessions") without values."""
+    if not isinstance(path, list):
+        return None
+    parts = [
+        "[]" if isinstance(p, int) else p
+        for p in path[:8]
+        if isinstance(p, int) or (isinstance(p, str) and _PATH_PART.fullmatch(p))
+    ]
+    return ".".join(parts) or None
+
+
+def _error_metadata(raw_body: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Codes and paths of a GraphQL error body: nothing else is ever kept."""
+    try:
+        body = json.loads(raw_body)
+    except ValueError:
+        return (), ()
+    errors = body.get("errors") if isinstance(body, dict) else None
+    if not isinstance(errors, list):
+        return (), ()
+    codes: set[str] = set()
+    paths: set[str] = set()
+    for error in errors:
+        if not isinstance(error, dict):
+            continue
+        extensions = error.get("extensions")
+        if isinstance(extensions, dict) and (
+            code := safe_error_code(extensions.get("errorCode"))
+        ):
+            codes.add(code)
+        if path := safe_error_path(error.get("path")):
+            paths.add(path)
+    return tuple(sorted(codes)), tuple(sorted(paths))
+
+
 class OctopusConnectionError(Exception):
-    """Raised when the API cannot be reached (network or server error)."""
+    """Raised when the API cannot be reached (network or server error).
+
+    ``codes`` and ``paths`` are only set for requests whose body must not be
+    logged (history queries): sanitised Kraken codes and GraphQL paths.
+    """
+
+    codes: tuple[str, ...] = ()
+    paths: tuple[str, ...] = ()
 
 
 class OctopusRateLimitError(OctopusConnectionError):
@@ -562,8 +615,13 @@ class OctopusFrenchApiClient:
         query: str,
         variables: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        log_body: bool = True,
     ) -> dict[str, Any]:
-        """Execute GraphQL query with retry logic."""
+        """Execute GraphQL query with retry logic.
+
+        ``log_body=False`` never writes a response body to the logs (it may echo
+        an account number) and keeps only sanitised codes and paths on errors.
+        """
         payload = {"query": query, "variables": variables or {}}
         request_headers = {
             "Content-Type": "application/json",
@@ -593,14 +651,27 @@ class OctopusFrenchApiClient:
                                 "GraphQL response is not a JSON object"
                             )
                         return payload_json
-                    body = (await response.text())[:500]
-                    _LOGGER.warning(
-                        "GraphQL endpoint returned HTTP %s (attempt %s/%s): %s",
-                        response.status,
-                        attempt + 1,
-                        MAX_RETRY_ATTEMPTS,
-                        body,
-                    )
+                    raw_body = await response.text()
+                    body = raw_body[:500]
+                    codes, paths = ((), ()) if log_body else _error_metadata(raw_body)
+                    if log_body:
+                        _LOGGER.warning(
+                            "GraphQL endpoint returned HTTP %s (attempt %s/%s): %s",
+                            response.status,
+                            attempt + 1,
+                            MAX_RETRY_ATTEMPTS,
+                            body,
+                        )
+                    else:
+                        _LOGGER.warning(
+                            "GraphQL endpoint returned HTTP %s (attempt %s/%s), "
+                            "codes=%s, paths=%s",
+                            response.status,
+                            attempt + 1,
+                            MAX_RETRY_ATTEMPTS,
+                            ",".join(codes) or "none",
+                            ",".join(paths) or "none",
+                        )
                     if response.status == 403 and _looks_like_waf_block(
                         response.headers, body
                     ):
@@ -627,9 +698,11 @@ class OctopusFrenchApiClient:
                                 retry_after=retry_after,
                             )
                     if 400 <= response.status < 500 and response.status != 429:
-                        raise OctopusConnectionError(
+                        http_error = OctopusConnectionError(
                             f"GraphQL endpoint returned HTTP {response.status}"
                         )
+                        http_error.codes, http_error.paths = codes, paths
+                        raise http_error
                     if attempt < MAX_RETRY_ATTEMPTS - 1:
                         await asyncio.sleep(RETRY_DELAY * (attempt + 1))
             except (aiohttp.ClientError, TimeoutError):
@@ -833,6 +906,7 @@ class OctopusFrenchApiClient:
             query=query,
             variables=variables,
             headers=headers,
+            log_body=log_errors,
         )
 
         if "errors" in result:
@@ -840,9 +914,11 @@ class OctopusFrenchApiClient:
 
             if self._is_rate_limited(result):
                 self.pause_for()
+                # The pause is set above; the raw message (it may echo an account
+                # number) only goes into the exception when the caller allows it.
                 raise OctopusRateLimitError(
-                    f"Rate limited by the API ({RATE_LIMIT_ERROR_CODE}): "
-                    + "; ".join(error_messages)
+                    f"Rate limited by the API ({RATE_LIMIT_ERROR_CODE})"
+                    + (": " + "; ".join(error_messages) if log_errors else "")
                 )
 
             auth_keywords = {"authentication", "unauthorized", "token", "expired"}

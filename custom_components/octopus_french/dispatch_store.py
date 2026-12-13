@@ -517,13 +517,22 @@ class DispatchHistory:
                 }
                 is_new = False
             if record["source"] == SOURCE_S2 and self._absorb_s1(key, record):
-                is_new = False  # already announced from S1: no second event
+                is_new = False  # announced from S1: no second event
             compute_piloted(record, schedule)
             self._credit(record)
             stored[key] = record
             if is_new:
                 new.append(record)
         return new
+
+    def mark_announced(self, session: dict[str, Any]) -> None:
+        """Remember that an event was fired for this stored session."""
+        start = parse_utc(session["start"])
+        if start is None:
+            return
+        stored = self.data["sessions"].get(session_key(session["device_id"], start))
+        if stored is not None:
+            stored["announced"] = True
 
     def _absorb_s1(self, key: str, record: dict[str, Any]) -> bool:
         """Delete the S1 sessions contained in a S2 one, carrying their credit."""
@@ -538,7 +547,7 @@ class DispatchHistory:
                 record["credited_kwh"] += other["credited_kwh"]
                 record["credited_outside_hc_kwh"] += other["credited_outside_hc_kwh"]
                 del self.data["sessions"][other_key]
-                absorbed = True
+                absorbed = absorbed or bool(other.get("announced"))
         return absorbed
 
     def _credit(self, record: dict[str, Any]) -> None:

@@ -63,7 +63,7 @@ _FAILURE_KINDS = {
 def _format_causes(causes: list[dict[str, Any]]) -> str:
     return (
         "; ".join(
-            f"{c['kind']}[{','.join(c['codes']) or 'none'}]"
+            f"{c['mode'] or 'unknown'}:{c['kind']}[{','.join(c['codes']) or 'none'}]"
             f"@{','.join(c['paths']) or 'none'} x{c['devices']}"
             for c in causes
         )
@@ -158,7 +158,13 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._logged_history_state: tuple[Any, ...] | None = None
         # Per-collection results keyed by device id (internal, never exposed).
         self._collection_results: dict[
-            str, tuple[str, OctopusHistoryError | None, OctopusHistoryError | None]
+            str,
+            tuple[
+                str,
+                OctopusHistoryError | None,
+                OctopusHistoryError | None,
+                str | None,
+            ],
         ] = {}
         self._s2_disabled_reason: str | None = None
         self._s2_disabled_causes: list[dict[str, Any]] = []
@@ -344,6 +350,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             self._s2_disabled_causes = [
                 {
                     "kind": "bad_request",
+                    "mode": "s2_reduced" if self._s2_reduced else "s2_full",
                     "codes": [],
                     "paths": [],
                     "devices": len(self._collection_results) or 1,
@@ -356,19 +363,23 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         path: str,
         s2_failure: OctopusHistoryError | None,
         s1_failure: OctopusHistoryError | None = None,
+        s2_mode: str | None = None,
     ) -> None:
-        self._collection_results[device_id] = (path, s2_failure, s1_failure)
+        self._collection_results[device_id] = (path, s2_failure, s1_failure, s2_mode)
 
     @staticmethod
-    def _causes(failures: list[OctopusHistoryError]) -> list[dict[str, Any]]:
-        """Group failures by (kind, codes, paths): counts only, no identifiers."""
+    def _causes(
+        failures: list[tuple[OctopusHistoryError, str | None]],
+    ) -> list[dict[str, Any]]:
+        """Group failures by (mode, kind, codes, paths): counts, no identifiers."""
         grouped: dict[tuple[Any, ...], dict[str, Any]] = {}
-        for failure in failures:
+        for failure, mode in failures:
             kind = _FAILURE_KINDS.get(type(failure).__name__, "error")
-            key = (kind, failure.codes, failure.paths)
+            key = (mode, kind, failure.codes, failure.paths)
             entry = grouped.setdefault(
                 key,
                 {
+                    "mode": mode,
                     "kind": kind,
                     "codes": list(failure.codes),
                     "paths": list(failure.paths),
@@ -376,7 +387,9 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 },
             )
             entry["devices"] += 1
-        return sorted(grouped.values(), key=lambda e: (e["kind"], e["codes"]))
+        return sorted(
+            grouped.values(), key=lambda e: (e["mode"] or "", e["kind"], e["codes"])
+        )
 
     def _finalize_history_diagnostics(self, now: datetime) -> None:
         """Aggregate this collection's results (after the 400 count) and log once.
@@ -388,14 +401,14 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         results = self._collection_results
         diag = self.history_diagnostics
         counts: dict[str, int] = {}
-        s2_failures: list[OctopusHistoryError] = []
-        s1_failures: list[OctopusHistoryError] = []
-        for path, s2_failure, s1_failure in results.values():
+        s2_failures: list[tuple[OctopusHistoryError, str | None]] = []
+        s1_failures: list[tuple[OctopusHistoryError, str | None]] = []
+        for path, s2_failure, s1_failure, s2_mode in results.values():
             counts[path] = counts.get(path, 0) + 1
             if s2_failure is not None:
-                s2_failures.append(s2_failure)
+                s2_failures.append((s2_failure, s2_mode))
             if s1_failure is not None:
-                s1_failures.append(s1_failure)
+                s1_failures.append((s1_failure, "s1"))
         s2_causes = self._causes(s2_failures)
         if self._s2_disabled and not s2_causes:
             s2_causes = list(self._s2_disabled_causes)  # S2 skipped: keep the cause
@@ -440,11 +453,13 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             self._s2_disabled_reason or "no",
         )
 
-    def _disable_s2(self, reason: str, failure: OctopusHistoryError | None) -> None:
+    def _disable_s2(
+        self, reason: str, failure: OctopusHistoryError | None, mode: str | None
+    ) -> None:
         self._s2_disabled = True
         self._s2_disabled_reason = reason
         if failure is not None:
-            self._s2_disabled_causes = self._causes([failure])
+            self._s2_disabled_causes = self._causes([(failure, mode)])
 
     async def _collect_device(
         self, device_id: str, now: datetime, single_device: bool
@@ -452,20 +467,20 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         meta = self.history.meta(device_id)
         self.history.mark_collecting(device_id, now)
         failure: OctopusHistoryError | None = None
+        mode = "s2_reduced" if self._s2_reduced else "s2_full"
         if not self._s2_disabled:
-            mode = "s2_reduced" if self._s2_reduced else "s2_full"
             try:
                 await self._collect_s2(device_id, now)
             except OctopusHistoryFieldDisabledError as err:
-                self._disable_s2("field_disabled", err)
+                self._disable_s2("field_disabled", err, mode)
                 failure = err
             except OctopusHistoryComplexityError as err:
                 failure = err
                 if not self._s2_reduced:
                     self._s2_reduced = True  # retry next slot: first=5, no problems
-                    self._note_result(device_id, mode, err)
+                    self._note_result(device_id, mode, err, None, mode)
                     return
-                self._disable_s2("complexity", err)
+                self._disable_s2("complexity", err, mode)
             except OctopusHistoryBadRequestError as err:
                 # Counted once per collection (see _async_maybe_collect_history);
                 # S1 fallback in the same collection (below).
@@ -477,19 +492,19 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 # retried at the next one. Nothing is invented from the answer.
                 failure = err
             else:
-                self._note_result(device_id, mode, None)
+                self._note_result(device_id, mode, None, None, mode)
                 return
         if single_device:
             try:
                 await self._collect_s1(device_id, now)
             except OctopusHistoryError as s1_err:
                 # Both sources unusable: keep what is stored.
-                self._note_result(device_id, "s1_failed", failure, s1_err)
+                self._note_result(device_id, "s1_failed", failure, s1_err, mode)
                 return
-            self._note_result(device_id, "s1", failure)
+            self._note_result(device_id, "s1", failure, None, mode)
         else:
             meta["history_source"] = "none"
-            self._note_result(device_id, "none", failure)
+            self._note_result(device_id, "none", failure, None, mode)
 
     def _publish(
         self,
@@ -510,9 +525,21 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         meta = self.history.meta(device_id)
         flag = "initialized" if source == SOURCE_S2 else "s1_initialized"
         new = self.history.ingest(sessions, now, self.hc_schedule())
-        if meta.get(flag):
-            for session in new:
+        # First S1 fallback after a complete S2 import: the S2 coverage (its
+        # cursor) tells new charges (started after it) from catch-up (before).
+        s2_cursor = (
+            parse_utc(meta.get("cursor"))
+            if source == SOURCE_S1 and meta.get("initialized")
+            else None
+        )
+        for session in new:
+            start = parse_utc(session["start"])
+            if meta.get(flag) or (
+                s2_cursor is not None and start is not None and start >= s2_cursor
+            ):
                 self.hass.bus.async_fire(DISPATCH_EVENT_COMPLETED, dict(session))
+                if source == SOURCE_S1:
+                    self.history.mark_announced(session)
         if complete:
             meta[flag] = True
         meta["last_refresh"] = now.isoformat()

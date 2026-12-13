@@ -1,12 +1,13 @@
 """API client for Octopus Intelligent features."""
 
-import re
 from typing import TYPE_CHECKING, Any
 
 from ..octopus_french import (
     OctopusAuthError,
     OctopusBlockedError,
     OctopusConnectionError,
+    safe_error_code,
+    safe_error_path,
 )
 
 if TYPE_CHECKING:
@@ -229,22 +230,6 @@ class OctopusHistoryBadRequestError(OctopusHistoryError):
     """HTTP 400 without a qualifying GraphQL error code."""
 
 
-_PATH_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-_CODE_PART = re.compile(r"KT-[A-Z]{2}-\d{1,6}")
-
-
-def _safe_path(path: Any) -> str | None:
-    """Render a GraphQL error path ("devices.[].chargingSessions") without values."""
-    if not isinstance(path, list):
-        return None
-    parts = [
-        "[]" if isinstance(p, int) else p
-        for p in path[:8]
-        if isinstance(p, int) or (isinstance(p, str) and _PATH_PART.fullmatch(p))
-    ]
-    return ".".join(parts) or None
-
-
 _VALIDATION_MARKERS = (
     "cannot query field",
     "unknown type",
@@ -269,11 +254,10 @@ def _check_history_errors(response: dict[str, Any]) -> None:
         extensions = error.get("extensions")
         if (
             isinstance(extensions, dict)
-            and isinstance(extensions.get("errorCode"), str)
-            and _CODE_PART.fullmatch(extensions["errorCode"])
+            and (code := safe_error_code(extensions.get("errorCode"))) is not None
         ):
-            codes.add(extensions["errorCode"])
-        if (path := _safe_path(error.get("path"))) is not None:
+            codes.add(code)
+        if (path := safe_error_path(error.get("path"))) is not None:
             paths.add(path)
         messages.append(str(error.get("message") or ""))
     code_t, path_t = tuple(sorted(codes)), tuple(sorted(paths))
@@ -306,7 +290,7 @@ async def _execute_history(
         raise
     except OctopusConnectionError as err:
         if type(err) is OctopusConnectionError and "HTTP 400" in str(err):
-            raise OctopusHistoryBadRequestError(str(err)) from err
+            raise OctopusHistoryBadRequestError(str(err), err.codes, err.paths) from err
         raise
     if not isinstance(response, dict):
         raise OctopusHistoryError("history response is not an object")

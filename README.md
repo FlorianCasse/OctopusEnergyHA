@@ -830,6 +830,17 @@ Le statut `SMART_CONTROL_IN_PROGRESS` seul ne rend jamais le capteur `on` : il s
 
 Attributs : `current_start`, `current_end`, `next_start` (ISO 8601 UTC), `smart_control_hint`, `is_suspended`, `planned_fetched_at`.
 
+### 📊 Historique des smart-charges
+
+Pour chaque véhicule : capteurs **Smart-charges terminées** (diagnostic), **Énergie smart-charge** et **Énergie smart-charge hors HC** (`total_increasing`, kWh), et événement `octopus_french_dispatch_completed` pour chaque nouvelle session.
+
+- **Collecte** : `chargingSessions` par véhicule (pages de 20, 5 pages au plus), au plus une collecte toutes les 30 min de temps écoulé, plus une collecte dès la fin d'une fenêtre pilotée annoncée. Repli sur `completedDispatches` (compte à un seul véhicule) si `chargingSessions` n'est pas activé. Un échec de collecte est retenté au créneau suivant et n'affecte pas les autres capteurs.
+- **Énergie pilotée d'une session** : somme des dispatches `SMART` si tous ont une énergie, sinon énergie de la session `SMART`, sinon inconnue (aucun crédit). Une recharge rapide (`BOOST`) ou un essai (`TEST`) ne compte pas.
+- **Cumuls** : crédit monotone par session ; une valeur qui baisse n'est jamais retranchée (attribut `overcredited_kwh`). Ils augmentent à la **publication** par l'API, pas à l'heure de charge : pour comparer au relevé Octopus, utiliser les totaux **par mois de charge** de « Smart-charges terminées ».
+- **Hors heures creuses** : réparti au prorata de la durée hors des plages HC (heure de Paris, changement d'heure géré), à puissance supposée constante ; disponible pour un compte à un seul PRM avec HC.
+- **Limites** : la profondeur d'historique servie par l'API n'est pas garantie (`history_depth_observed_days` est une valeur observée) ; une panne plus longue qu'elle laisse des sessions manquantes et rend les totaux concernés `null` si `history_complete` est faux. Un dispatch non annoncé est rattrapé ici, pas détecté en temps réel.
+- **Stockage** : `.storage/octopus_french.dispatches.<entry_id>`, supprimé avec l'intégration.
+
 ### 🎛️ Contrôles
 
 #### Interrupteur Recharge Rapide (`switch.bump_charge`)

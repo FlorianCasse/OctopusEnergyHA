@@ -1,5 +1,6 @@
 """API client for Octopus Intelligent features."""
 
+import re
 from typing import TYPE_CHECKING, Any
 
 from ..octopus_french import (
@@ -198,7 +199,22 @@ class OctopusDevicesError(Exception):
 
 
 class OctopusHistoryError(Exception):
-    """Raised when a S2/S1 history response cannot be used."""
+    """Raised when a S2/S1 history response cannot be used.
+
+    ``codes`` and ``paths`` carry only the Kraken ``extensions.errorCode`` values
+    and the GraphQL ``path`` of the errors (field names and list indexes): never
+    a message, which could echo an identifier.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        codes: tuple[str, ...] = (),
+        paths: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.codes = codes
+        self.paths = paths
 
 
 class OctopusHistoryFieldDisabledError(OctopusHistoryError):
@@ -211,6 +227,22 @@ class OctopusHistoryComplexityError(OctopusHistoryError):
 
 class OctopusHistoryBadRequestError(OctopusHistoryError):
     """HTTP 400 without a qualifying GraphQL error code."""
+
+
+_PATH_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_CODE_PART = re.compile(r"KT-[A-Z]{2}-\d{1,6}")
+
+
+def _safe_path(path: Any) -> str | None:
+    """Render a GraphQL error path ("devices.[].chargingSessions") without values."""
+    if not isinstance(path, list):
+        return None
+    parts = [
+        "[]" if isinstance(p, int) else p
+        for p in path[:8]
+        if isinstance(p, int) or (isinstance(p, str) and _PATH_PART.fullmatch(p))
+    ]
+    return ".".join(parts) or None
 
 
 _VALIDATION_MARKERS = (
@@ -231,24 +263,34 @@ def _check_history_errors(response: dict[str, Any]) -> None:
         [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
     )
     codes: set[str] = set()
+    paths: set[str] = set()
     messages: list[str] = []
     for error in items:
         extensions = error.get("extensions")
-        if isinstance(extensions, dict) and isinstance(
-            extensions.get("errorCode"), str
+        if (
+            isinstance(extensions, dict)
+            and isinstance(extensions.get("errorCode"), str)
+            and _CODE_PART.fullmatch(extensions["errorCode"])
         ):
             codes.add(extensions["errorCode"])
+        if (path := _safe_path(error.get("path"))) is not None:
+            paths.add(path)
         messages.append(str(error.get("message") or ""))
+    code_t, path_t = tuple(sorted(codes)), tuple(sorted(paths))
     if "KT-CT-1113" in codes or any(
         marker in message.lower()
         for message in messages
         for marker in _VALIDATION_MARKERS
     ):
-        raise OctopusHistoryFieldDisabledError("; ".join(sorted(codes)) or "validation")
+        raise OctopusHistoryFieldDisabledError(
+            "; ".join(code_t) or "validation", code_t, path_t
+        )
     if "KT-CT-1188" in codes:
-        raise OctopusHistoryComplexityError("KT-CT-1188")
+        raise OctopusHistoryComplexityError("KT-CT-1188", code_t, path_t)
     raise OctopusHistoryError(
-        "history response contains errors: " + (", ".join(sorted(codes)) or "unknown")
+        "history response contains errors: " + (", ".join(code_t) or "unknown"),
+        code_t,
+        path_t,
     )
 
 

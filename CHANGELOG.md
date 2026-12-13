@@ -1,3 +1,15 @@
+## [4.6.1] - 2026-12-13
+
+### 🐛 Correctif — historique des smart-charges : repli S1 sur toute erreur S2
+
+Observation réelle : `chargingSessions` répond `KT-CT-7899` (erreur interne Kraken) ; l'erreur générique n'était pas rattrapée dans `_collect_device`, donc `completedDispatches` (S1) n'était jamais appelée et `history_source` restait `none`. Toute réponse S2 inexploitable bascule désormais sur S1 **dans la même collecte** (un seul véhicule), S2 étant retentée à la collecte suivante.
+
+### 🔍 Diagnostic
+
+- Un warning par changement de cause (chemin `s2_full` / `s2_reduced` / `s1` / `s1_failed` / `none`, nature de l'échec, codes `extensions.errorCode`, `path` GraphQL), jamais de message, d'identifiant ni de montant ; une ligne info au retour de S2.
+- Le diagnostic expose ces mêmes champs (`dispatch_history.collection`).
+- Vérifié contre la doc publique Kraken FR (developer.oefr-kraken.energy) : requête S2/S1 conforme (`chargingSessions(after: DateTime, first: Int)`, `pageInfo.endCursor: DateTime`, champs de `SmartFlexChargingSession`, `completedDispatches`) ; `KT-CT-7899` est listé sur tous les champs, la cause côté compte reste une hypothèse.
+
 ## [4.6.0] - 2026-12-13
 
 ### ✨ Nouveauté — Intelligent Octopus : historique des smart-charges

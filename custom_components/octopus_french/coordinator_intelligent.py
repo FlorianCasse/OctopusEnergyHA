@@ -53,6 +53,12 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+_FAILURE_KINDS = {
+    "OctopusHistoryFieldDisabledError": "field_disabled",
+    "OctopusHistoryComplexityError": "complexity",
+    "OctopusHistoryBadRequestError": "bad_request",
+}
+
 _WEEKEND_DAYS = frozenset({"SATURDAY", "SUNDAY"})
 
 
@@ -124,6 +130,19 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._collection_saw_400 = False
         self._manual_refresh = False
         self._devices_complete = True
+        # Observable, identifier-free state of the history collection (lot 2b).
+        self.history_diagnostics: dict[str, Any] = {
+            "path": None,
+            "s2_failure": None,
+            "s2_error_codes": [],
+            "s2_error_paths": [],
+            "s2_consecutive_failures": 0,
+            "s2_reduced": False,
+            "s2_disabled": False,
+            "s2_bad_request_streak": 0,
+            "last_collect_at": None,
+        }
+        self._logged_history_state: tuple[Any, ...] | None = None
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
         """Return a device by its id."""
@@ -301,31 +320,93 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         if self._s2_400_count >= HISTORY_S2_MAX_CONSECUTIVE_400:
             self._s2_disabled = True
 
+    def _record_history_path(
+        self, path: str, failure: OctopusHistoryError | None, now: datetime
+    ) -> None:
+        """Record the path taken and warn once per change of (path, cause).
+
+        Only the failure kind, the Kraken error codes and the GraphQL paths are
+        kept: never a message, an identifier or an amount.
+        """
+        diag = self.history_diagnostics
+        kind = _FAILURE_KINDS.get(type(failure).__name__, "error") if failure else None
+        codes = list(failure.codes) if failure else []
+        paths = list(failure.paths) if failure else []
+        diag.update(
+            path=path,
+            s2_failure=kind,
+            s2_error_codes=codes,
+            s2_error_paths=paths,
+            s2_reduced=self._s2_reduced,
+            s2_disabled=self._s2_disabled,
+            s2_bad_request_streak=self._s2_400_count,
+            last_collect_at=now.isoformat(),
+        )
+        if failure is not None:
+            diag["s2_consecutive_failures"] += 1
+        elif path.startswith("s2"):
+            diag["s2_consecutive_failures"] = 0
+        state = (path, kind, tuple(codes), tuple(paths))
+        if state == self._logged_history_state:
+            return
+        previous, self._logged_history_state = self._logged_history_state, state
+        if failure is None:
+            if previous is not None:
+                _LOGGER.info("Smart-charge history: back to %s", path)
+            return
+        _LOGGER.warning(
+            "Smart-charge history: path=%s, S2 failure=%s, Kraken codes=%s, "
+            "error paths=%s",
+            path,
+            kind,
+            ",".join(codes) or "none",
+            ",".join(paths) or "none",
+        )
+
     async def _collect_device(
         self, device_id: str, now: datetime, single_device: bool
     ) -> None:
         meta = self.history.meta(device_id)
         self.history.mark_collecting(device_id, now)
+        failure: OctopusHistoryError | None = None
         if not self._s2_disabled:
+            mode = "s2_reduced" if self._s2_reduced else "s2_full"
             try:
                 await self._collect_s2(device_id, now)
-            except OctopusHistoryFieldDisabledError:
+            except OctopusHistoryFieldDisabledError as err:
                 self._s2_disabled = True
-            except OctopusHistoryComplexityError:
+                failure = err
+            except OctopusHistoryComplexityError as err:
+                failure = err
                 if not self._s2_reduced:
                     self._s2_reduced = True  # retry next slot: first=5, no problems
+                    self._record_history_path(mode, err, now)
                     return
                 self._s2_disabled = True
-            except OctopusHistoryBadRequestError:
+            except OctopusHistoryBadRequestError as err:
                 # Counted once per collection (see _async_maybe_collect_history);
                 # S1 fallback in the same collection (below).
                 self._collection_saw_400 = True
+                failure = err
+            except OctopusHistoryError as err:
+                # Any other unusable S2 answer (e.g. Kraken KT-CT-7899 "internal
+                # error", malformed page): S1 in the same collection, S2 is
+                # retried at the next one. Nothing is invented from the answer.
+                failure = err
             else:
+                self._record_history_path(mode, None, now)
                 return
         if single_device:
-            await self._collect_s1(device_id, now)
+            try:
+                await self._collect_s1(device_id, now)
+            except OctopusHistoryError as s1_err:
+                # Both sources unusable: keep what is stored, log once per cause.
+                self._record_history_path("s1_failed", s1_err, now)
+                return
+            self._record_history_path("s1", failure, now)
         else:
             meta["history_source"] = "none"
+            self._record_history_path("none", failure, now)
 
     def _publish(
         self,

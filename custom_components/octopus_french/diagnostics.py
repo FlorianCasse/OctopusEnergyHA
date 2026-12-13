@@ -137,6 +137,8 @@ def _history_summary(intelligent: Any) -> dict[str, Any] | None:
     if history is None:
         return None
     return {
+        # Path taken, failure kind, Kraken codes and GraphQL paths only.
+        "collection": dict(getattr(intelligent, "history_diagnostics", {})),
         "sessions": len(history.data.get("sessions", {})),
         "devices": {
             device_id: {

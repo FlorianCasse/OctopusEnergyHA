@@ -64,7 +64,7 @@ Cette intégration ajoute le support complet de cette fonctionnalité dans Home 
 - **Interrupteur Recharge Rapide** : déclenche ou annule une recharge immédiate hors planning
 - **Interrupteur Contrôle Intelligent** : suspend ou rétablit le pilotage automatique Octopus. Suspendre empêche Octopus d'interrompre une session de charge qu'il n'a pas planifiée, sans le coût d'un boost.
 - **Capteur État du Dispositif VE** : affiche le statut courant du véhicule (SMART_CONTROL_CAPABLE, BOOSTING, SMART_CONTROL_IN_PROGRESS, etc.).
-- **Capteurs** : cible SOC semaine/weekend, heure cible, fenêtres de dispatch planifiées.
+- **Capteurs** : cible SOC semaine/weekend, heure cible, fenêtres de dispatch planifiées (avec leur type et leur énergie prévue).
 
 > **Contributeur** : [@jeremygovi](https://github.com/jeremygovi) via [PR #31](https://github.com/domodom30/ha-octopus-french/pull/31)
 
@@ -488,6 +488,10 @@ Calculés à partir des données déjà récupérées (aucun appel API suppléme
 | Cible SOC weekend            | Capteur | Niveau de charge cible configuré pour le weekend (%)                |
 | Heure cible weekend          | Capteur | Heure de fin de charge cible pour le weekend                        |
 | Fenêtres dispatch planifiées | Capteur | Créneaux de recharge intelligente planifiés (format JSON)           |
+| Smart-charge en cours        | Capteur binaire | `on` quand une fenêtre pilotée (`SMART`) annoncée couvre l'instant présent |
+| Smart-charges terminées      | Capteur (diagnostic) | Fin de la dernière recharge pilotée ; historique, totaux par mois de charge et 20 dernières sessions en attributs |
+| Énergie smart-charge         | Capteur | Cumul en kWh des recharges pilotées (`total_increasing`, compté à la publication par l'API) |
+| Énergie smart-charge hors HC | Capteur | Part du cumul hors heures creuses (prorata de durée) ; créé seulement pour un compte à un seul PRM avec heures creuses connues |
 
 **États possibles du capteur de statut :**
 - `SMART_CONTROL_CAPABLE` : Véhicule prêt, contrôle intelligent disponible
@@ -838,6 +842,7 @@ Pour chaque véhicule : capteurs **Smart-charges terminées** (diagnostic), **É
 - **Énergie pilotée d'une session** : somme des dispatches `SMART` si tous ont une énergie, sinon énergie de la session `SMART`, sinon inconnue (aucun crédit). Une recharge rapide (`BOOST`) ou un essai (`TEST`) ne compte pas.
 - **Cumuls** : crédit monotone par session ; une valeur qui baisse n'est jamais retranchée (attribut `overcredited_kwh`). Ils augmentent à la **publication** par l'API, pas à l'heure de charge : pour comparer au relevé Octopus, utiliser les totaux **par mois de charge** de « Smart-charges terminées ».
 - **Hors heures creuses** : réparti au prorata de la durée hors des plages HC (heure de Paris, changement d'heure géré), à puissance supposée constante ; disponible pour un compte à un seul PRM avec HC.
+- **Totaux mensuels** : `null` pour tout mois non entièrement couvert par des lectures complètes (par exemple le mois du premier démarrage), jamais 0 par défaut.
 - **Limites** : la profondeur d'historique servie par l'API n'est pas garantie (`history_depth_observed_days` est une valeur observée) ; une panne plus longue qu'elle laisse des sessions manquantes et rend les totaux concernés `null` si `history_complete` est faux. Un dispatch non annoncé est rattrapé ici, pas détecté en temps réel.
 - **Stockage** : `.storage/octopus_french.dispatches.<entry_id>`, supprimé avec l'intégration.
 
@@ -876,6 +881,10 @@ Définit l'heure de fin de charge souhaitée.
 | **Cible SOC Weekend** | `sensor.weekend_target_soc` | Niveau de charge cible (%) pour le weekend |
 | **Heure Cible Weekend** | `sensor.weekend_target_time` | Heure de fin de charge pour le weekend |
 | **Fenêtres de Dispatch** | `sensor.planned_dispatches` | Créneaux de recharge planifiés (format JSON) |
+| **Smart-charge en cours** | `binary_sensor.<véhicule>_smart_charge_en_cours` | `on` pendant une fenêtre pilotée (`SMART`) annoncée |
+| **Smart-charges terminées** | `sensor.<véhicule>_smart_charges_terminees` | Dernière recharge pilotée ; historique en attributs (diagnostic) |
+| **Énergie smart-charge** | `sensor.<véhicule>_energie_smart_charge` | Cumul kWh des recharges pilotées |
+| **Énergie smart-charge hors HC** | `sensor.<véhicule>_energie_smart_charge_hors_hc` | Cumul kWh hors heures creuses ; seulement si un seul PRM avec heures creuses connues |
 
 ### 🔌 Codes d'État
 

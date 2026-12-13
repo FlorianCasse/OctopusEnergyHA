@@ -93,6 +93,60 @@ def _entity_states(
     return states
 
 
+def _device_ids(intelligent: Any) -> set[str]:
+    """Collect every Intelligent device id known to the coordinator."""
+    ids: set[str] = set()
+    if intelligent is None:
+        return ids
+    for device in (intelligent.data or {}).get("devices") or []:
+        if isinstance(device, dict) and device.get("id"):
+            ids.add(str(device["id"]))
+    history = getattr(intelligent, "history", None)
+    if history is not None:
+        for section in ("totals", "meta", "windows"):
+            ids.update(str(key) for key in history.data.get(section, {}))
+        ids.update(
+            str(s.get("device_id")) for s in history.data.get("sessions", {}).values()
+        )
+    return ids
+
+
+def _mask_device_ids(value: Any, mapping: dict[str, str]) -> Any:
+    """Replace device ids in values, dict keys and composite identifiers."""
+    if not mapping:
+        return value
+    if isinstance(value, str):
+        for device_id, token in mapping.items():
+            value = value.replace(device_id, token)
+        return value
+    if isinstance(value, dict):
+        return {
+            _mask_device_ids(key, mapping): _mask_device_ids(item, mapping)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple | set):
+        return [_mask_device_ids(item, mapping) for item in value]
+    return value
+
+
+def _history_summary(intelligent: Any) -> dict[str, Any] | None:
+    """Counts and status only: no session content."""
+    history = getattr(intelligent, "history", None)
+    if history is None:
+        return None
+    return {
+        "sessions": len(history.data.get("sessions", {})),
+        "devices": {
+            device_id: {
+                "history_source": meta.get("history_source") or "none",
+                "history_complete": meta.get("history_complete"),
+                "last_refresh": meta.get("last_refresh"),
+            }
+            for device_id, meta in history.data.get("meta", {}).items()
+        },
+    }
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: OctopusFrenchConfigEntry
 ) -> dict[str, Any]:
@@ -102,7 +156,7 @@ async def async_get_config_entry_diagnostics(
     fan_club = runtime.fan_club_coordinator
     coordinator_data, meter_mapping = _redact_meter_keys(runtime.coordinator.data)
 
-    return {
+    report = {
         "entry": {
             "data": async_redact_data(entry.data, TO_REDACT),
             "options": async_redact_data(entry.options, TO_REDACT),
@@ -111,6 +165,7 @@ async def async_get_config_entry_diagnostics(
         "intelligent_data": (
             async_redact_data(intelligent.data, TO_REDACT) if intelligent else None
         ),
+        "dispatch_history": _history_summary(intelligent),
         "fan_club_data": (
             async_redact_data(fan_club.data, TO_REDACT) if fan_club else None
         ),
@@ -118,3 +173,8 @@ async def async_get_config_entry_diagnostics(
             _entity_states(hass, entry, meter_mapping), TO_REDACT
         ),
     }
+    device_mapping = {
+        device_id: f"**REDACTED_DEVICE_{index}**"
+        for index, device_id in enumerate(sorted(_device_ids(intelligent)))
+    }
+    return _mask_device_ids(report, device_mapping)

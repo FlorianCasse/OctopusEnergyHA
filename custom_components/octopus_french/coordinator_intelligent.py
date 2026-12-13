@@ -118,6 +118,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._s2_disabled = False
         self._s2_reduced = False
         self._s2_400_count = 0
+        self._devices_complete = True
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
         """Return a device by its id."""
@@ -243,7 +244,11 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         try:
             try:
                 for device_id in device_ids:
-                    await self._collect_device(device_id, now, len(device_ids) == 1)
+                    await self._collect_device(
+                        device_id,
+                        now,
+                        len(device_ids) == 1 and self._devices_complete,
+                    )
             finally:
                 self.history.purge(now)
                 await self.history.async_save()
@@ -405,6 +410,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     return self.data
 
             preferences: dict[str, Any] = {}
+            self._devices_complete = getattr(devices, "complete", True)
 
             if devices:
                 device_ids = [

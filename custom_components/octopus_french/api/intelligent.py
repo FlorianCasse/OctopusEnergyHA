@@ -178,6 +178,17 @@ class OctopusPlannedDispatchesError(Exception):
     """
 
 
+class DeviceList(list):
+    """Devices list that remembers whether the answer was complete.
+
+    ``complete`` is False when the response carried ``errors`` or malformed
+    entries: the usable devices still serve the lot 1 entities, but the list
+    cannot be trusted to confirm how many devices the account has.
+    """
+
+    complete: bool = True
+
+
 class OctopusDevicesError(Exception):
     """Raised when the devices response cannot be read.
 
@@ -326,10 +337,11 @@ class OctopusIntelligentApiClient:
         raw = data.get("devices") if isinstance(data, dict) else None
         if not isinstance(raw, list):
             raise OctopusDevicesError("devices missing or not a list")
-        devices = [d for d in raw if isinstance(d, dict) and d.get("id")]
+        devices = DeviceList(d for d in raw if isinstance(d, dict) and d.get("id"))
         # Errors with at least one usable device = partial answer: keep them.
         if "errors" in response and not devices:
             raise OctopusDevicesError("errors and no usable device")
+        devices.complete = "errors" not in response and len(devices) == len(raw)
         return devices
 
     async def get_vehicle_charging_preferences(

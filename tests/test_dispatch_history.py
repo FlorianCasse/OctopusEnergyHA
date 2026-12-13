@@ -698,3 +698,35 @@ async def test_diagnostics_never_export_the_sessions_attribute(
     (state,) = (v for v in report["entities"].values() if v["state"])
     assert state["attributes"]["history_source"] == "charging_sessions"
     assert "sessions" not in state["attributes"]
+
+
+async def test_partial_devices_list_never_authorises_s1(coordinator, freezer) -> None:
+    """
+    protects=S1 (niveau compte) seulement si la liste d'appareils est complète et n'en confirme qu'un (CA22)
+    fails_when=une réponse partielle (A, un null, errors) d'un compte à deux véhicules attribue les dispatches du compte à A
+    no_claim=réponse partielle simulée au niveau execute_with_auth ; les lots 1 restent servis par les appareils exploitables
+    """
+    from custom_components.octopus_french.api.intelligent import (
+        OctopusIntelligentApiClient,
+    )
+
+    api = MagicMock()
+    api.execute_with_auth = AsyncMock(
+        return_value={
+            "errors": [{"message": "device B failed"}],
+            "data": {"devices": [_device(DEV), None]},
+        }
+    )
+    real = OctopusIntelligentApiClient(api)
+    coordinator.intelligent_client.get_devices = real.get_devices
+    coordinator.intelligent_client.get_charging_sessions_page.side_effect = (
+        OctopusHistoryFieldDisabledError("KT-CT-1113")
+    )
+    await _cycle(coordinator, freezer)
+    assert [d["id"] for d in coordinator.data["devices"]] == [DEV]
+    assert coordinator.intelligent_client.get_completed_dispatches.await_count == 0
+    assert coordinator.history.meta(DEV)["history_source"] == "none"
+    # Réponse complète à un seul appareil : S1 autorisée.
+    api.execute_with_auth.return_value = {"data": {"devices": [_device(DEV)]}}
+    await _cycle(coordinator, freezer, 31)
+    assert coordinator.intelligent_client.get_completed_dispatches.await_count == 1

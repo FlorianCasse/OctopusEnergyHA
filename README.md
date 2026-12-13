@@ -818,6 +818,18 @@ Octopus Energy propose un service « [Intelligent Octopus](https://octopusenergy
 
 Cette intégration ajoute le **support complet** de cette fonctionnalité dans Home Assistant avec contrôles, capteurs et automatisations.
 
+### 🔋 Capteur binaire « Smart-charge en cours » (`binary_sensor.<véhicule>_smart_charge_en_cours`)
+
+`on` quand une fenêtre `SMART` annoncée par Octopus (`flexPlannedDispatches`) couvre l'instant présent. Règle, dans l'ordre :
+
+1. `off` si le contrôle intelligent est suspendu, ou si l'état du véhicule est `BOOSTING`, `SMART_CONTROL_OFF`, `SMART_CONTROL_NOT_AVAILABLE`, `LOST_CONNECTION`, `RETIRED` ou `PENDING_RETIREMENT` ;
+2. `on` si une fenêtre `SMART` mémorisée vérifie début ≤ maintenant < fin ;
+3. `off` sinon (les fenêtres `BOOST` et `TEST` ne comptent pas).
+
+Le statut `SMART_CONTROL_IN_PROGRESS` seul ne rend jamais le capteur `on` : il signifie aussi « programmé » et n'est exposé que par l'attribut `smart_control_hint`. Le capteur est `unavailable` tant qu'aucune réponse exploitable n'a été reçue depuis le démarrage, et 60 min après la dernière. Un dispatch lancé sans avoir été annoncé n'est pas détecté en temps réel. Dans une automatisation, traiter `unavailable` comme `off`.
+
+Attributs : `current_start`, `current_end`, `next_start` (ISO 8601 UTC), `smart_control_hint`, `is_suspended`, `planned_fetched_at`.
+
 ### 🎛️ Contrôles
 
 #### Interrupteur Recharge Rapide (`switch.bump_charge`)

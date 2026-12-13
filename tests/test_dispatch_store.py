@@ -624,3 +624,21 @@ async def test_stale_coverage_blanks_the_current_month(history) -> None:
     )
     assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] is None
     assert history.monthly_totals(DEV, NOW, True)["smart_kwh_previous_month"] == 0.0
+
+
+@pytest.mark.parametrize("delta", ["2", "0", None, "x"])
+async def test_s1_non_import_delta_stays_unknown_even_under_smart_window(
+    history, delta
+) -> None:
+    """
+    protects=un S1 de delta positif, nul ou null reste UNKNOWN sous une fenêtre SMART : pas de date de dernière smart-charge, total mensuel non invalidé (section 5)
+    fails_when=la corroboration requalifie SMART un S1 sans énergie importée
+    no_claim=la convention de signe vient de la doc publique
+    """
+    item = {**S1_ITEM, "delta": delta}
+    history.update_windows(DEV, [S1_WINDOW], NOW)
+    history.ingest([normalise_completed_dispatch(item, DEV, NOW)], NOW, None)
+    assert history.device_sessions(DEV)[0]["type"] == "UNKNOWN"
+    assert history.last_smart_end(DEV) is None
+    history.record_coverage(DEV, datetime(2026, 10, 31, tzinfo=UTC), NOW)
+    assert history.monthly_totals(DEV, NOW, True)["smart_kwh_current_month"] == 0.0

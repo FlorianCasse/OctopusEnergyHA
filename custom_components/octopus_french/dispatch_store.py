@@ -446,7 +446,11 @@ class DispatchHistory:
                     for s in stored.values()
                 ):
                     continue  # already described by a S2 session
-                if self._corroborated_smart(incoming):
+                # Only an import (negative delta) can be a charge: delta >= 0 or
+                # null stays UNKNOWN even under a SMART window.
+                if incoming.get(
+                    "session_energy_kwh"
+                ) is not None and self._corroborated_smart(incoming):
                     incoming = {**incoming, "type": "SMART"}
             existing = stored.get(key)
             if existing is None:

@@ -646,3 +646,55 @@ async def test_diagnostics_mask_device_ids_everywhere(
     (device_summary,) = summary["devices"].values()
     assert device_summary["history_source"] == "charging_sessions"
     assert "smart_kwh" not in json.dumps(summary)
+
+
+# --- Revue tour 1 de la PR #3 ----------------------------------------------------
+
+
+async def test_diagnostics_never_export_the_sessions_attribute(
+    hass, hass_storage, coordinator, freezer
+) -> None:
+    """
+    protects=le rapport de diagnostic entier n'exporte pas l'attribut sessions (horaires, coûts) d'un état HA enregistré
+    fails_when=le détail d'une recharge, reconnaissable par son coût 987654, apparaît dans le rapport
+    no_claim=état posé à la main dans la machine à états ; masque des seuls identifiants d'appareil vérifié ailleurs
+    """
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.octopus_french.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    coordinator.intelligent_client.get_charging_sessions_page.return_value = _page(
+        [_node(T0 - timedelta(hours=3))]
+    )
+    await _cycle(coordinator, freezer)
+    entry = coordinator.config_entry
+    entry.runtime_data = SimpleNamespace(
+        coordinator=SimpleNamespace(data={}),
+        intelligent_coordinator=coordinator,
+        fan_club_coordinator=None,
+    )
+    registry = er.async_get(hass)
+    reg = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"octopus_french_{DEV}_completed_dispatches",
+        config_entry=entry,
+        suggested_object_id="completed",
+    )
+    hass.states.async_set(
+        reg.entity_id,
+        "2026-12-13T10:00:00+00:00",
+        {
+            "history_source": "charging_sessions",
+            "sessions": [{"cost_minor_units": 987654, "device_id": DEV}],
+        },
+    )
+    report = await async_get_config_entry_diagnostics(hass, entry)
+    dumped = json.dumps(report, default=str)
+    assert "987654" not in dumped
+    assert DEV not in dumped
+    (state,) = (v for v in report["entities"].values() if v["state"])
+    assert state["attributes"]["history_source"] == "charging_sessions"
+    assert "sessions" not in state["attributes"]

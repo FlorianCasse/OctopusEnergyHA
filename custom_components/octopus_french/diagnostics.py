@@ -33,6 +33,8 @@ _ENTITY_ATTRIBUTES_TO_SKIP = frozenset(
         "device_class",
         "friendly_name",
         "icon",
+        # Detailed smart-charge history (times, costs): never exported.
+        "sessions",
         "state_class",
         "unit_of_measurement",
     }

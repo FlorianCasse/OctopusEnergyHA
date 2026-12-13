@@ -83,6 +83,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         # Only a usable answer replaces them (see _fetch_planned_windows).
         self._windows: dict[str, list[dict[str, Any]]] = {}
         self._planned_fetched_at: dict[str, datetime] = {}
+        self._preferences: dict[str, Any] = {}
 
     def get_device(self, device_id: str) -> dict[str, Any] | None:
         """Return a device by its id."""
@@ -109,6 +110,24 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         status_data = device.get("status", {})
         current_state = status_data.get("currentState") or status_data.get("current")
         return current_state in self.ACTIVE_CHARGING_STATES
+
+    async def _fetch_preferences(self) -> dict[str, Any]:
+        """Account preferences; on a read failure keep the previous ones.
+
+        The statuses and windows received in the same cycle must still be
+        published, so a preferences outage must not fail the whole cycle.
+        """
+        try:
+            self._preferences = (
+                await self.intelligent_client.get_vehicle_charging_preferences(
+                    self.account_number
+                )
+            )
+        except (OctopusAuthError, OctopusBlockedError):
+            raise
+        except (OctopusConnectionError, RuntimeError) as err:
+            _LOGGER.debug("Preferences not refreshed, keeping previous ones: %s", err)
+        return self._preferences
 
     async def _fetch_planned_windows(self, device_id: str) -> None:
         """Refresh one device's remembered windows from a usable S3 answer.
@@ -179,9 +198,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     device_id for device in devices if (device_id := device.get("id"))
                 ]
                 preferences, _ = await asyncio.gather(
-                    self.intelligent_client.get_vehicle_charging_preferences(
-                        self.account_number
-                    ),
+                    self._fetch_preferences(),
                     asyncio.gather(
                         *(
                             self._fetch_planned_windows(device_id)

@@ -612,3 +612,34 @@ async def test_null_window_filtered_by_real_s3_client() -> None:
     )
     result = await OctopusIntelligentApiClient(api).get_flex_planned_dispatches("d")
     assert result == [W_13_14]
+
+
+# --- Revue tour 2, point 2 : panne des seules préférences ------------------------
+
+
+async def test_preferences_outage_still_publishes_status_and_windows(
+    coordinator, freezer: FrozenDateTimeFactory
+) -> None:
+    """
+    protects=une panne des seules préférences conserve les précédentes et publie statuts et fenêtres reçus (CA4, CA6)
+    fails_when=le cycle échoue et le capteur reste on malgré BOOSTING ou une fenêtre retirée
+    no_claim=panne simulée par OctopusConnectionError ; autres requêtes supposées saines
+    """
+    coordinator.intelligent_client.get_vehicle_charging_preferences.return_value = {
+        "weekdayTargetSoc": 80
+    }
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:00:00+00:00")
+    sensor = _sensor(coordinator)
+    assert _published(sensor) == "on"
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(state="BOOSTING")
+    ]
+    coordinator.intelligent_client.get_flex_planned_dispatches.return_value = []
+    coordinator.intelligent_client.get_vehicle_charging_preferences.side_effect = (
+        OctopusConnectionError("prefs down")
+    )
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:05:00+00:00")
+    assert coordinator.last_update_success is True
+    assert coordinator.data["preferences"] == {"weekdayTargetSoc": 80}
+    assert coordinator.data["dispatches"][DEV] == []
+    assert _published(sensor) == "off"

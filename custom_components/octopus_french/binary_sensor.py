@@ -261,13 +261,16 @@ class OctopusIntelligentDispatchActiveBinarySensor(
     def _update_attrs(self) -> None:
         """Refresh state and attributes from the remembered windows and now."""
         now = dt_util.utcnow()
-        status = (self.coordinator.get_device(self._device_id) or {}).get("status")
-        status = status or {}
+        device = self.coordinator.get_device(self._device_id)
+        status = (device or {}).get("status") or {}
         current_state = status.get("currentState")
         is_suspended = bool(status.get("isSuspended"))
         windows = self._smart_windows()
         current = [w for w in windows if w[0] <= now < w[1]]
-        blocked = is_suspended or current_state in DISPATCH_BLOCKING_STATES
+        # A device missing from the latest list has no known status: never on.
+        blocked = (
+            device is None or is_suspended or current_state in DISPATCH_BLOCKING_STATES
+        )
 
         self._attr_is_on = bool(current) and not blocked
         self._attr_icon = "mdi:ev-station" if self._attr_is_on else "mdi:ev-plug-type2"

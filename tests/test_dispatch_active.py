@@ -700,3 +700,28 @@ async def test_partial_devices_list_survives_first_cycle(coordinator) -> None:
     ).get_devices
     await coordinator.async_refresh()
     assert [d["id"] for d in coordinator.data["devices"]] == [DEV]
+
+
+# --- Revue tour 2, point 4 : appareil absent de la liste -------------------------
+
+
+@pytest.mark.parametrize("remaining", [[], [_device(DEV2)]], ids=["empty", "other"])
+async def test_device_missing_from_valid_list_never_turns_on(
+    coordinator, freezer: FrozenDateTimeFactory, remaining
+) -> None:
+    """
+    protects=un rafraîchissement ciblé qui omet l'appareil ne rallume pas le capteur, sans effacer la mémoire S3
+    fails_when=le statut BOOSTING disparaît avec l'appareil et le capteur passe on dans la fenêtre
+    no_claim=liste valide simulée ; ne dit pas si Kraken retire réellement un véhicule ainsi
+    """
+    coordinator.intelligent_client.get_devices.return_value = [
+        _device(state="BOOSTING")
+    ]
+    await _refresh_at(coordinator, freezer, "2026-12-12T13:10:00+00:00")
+    sensor = _sensor(coordinator)
+    assert _published(sensor) == "off"
+    coordinator.intelligent_client.get_devices.return_value = remaining
+    await coordinator.async_refresh_devices()
+    assert _published(sensor) == "off"
+    assert coordinator.data["dispatches"][DEV] == [W_13_14]
+    assert DEV in coordinator.data["planned_fetched_at"]

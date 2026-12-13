@@ -118,6 +118,26 @@ class OctopusLedgerSensor(
                     ),
                     "expected_payment_date": last_payment.get("expectedPaymentDate"),
                     "ledger_type": self._ledger_type,
+                    # Diagnostic (no identifiers): how many requests were read;
+                    # sample_incomplete=True means more exist, so the 3 listed
+                    # (sorted by expected date) may not be the latest.
+                    "payment_requests_seen": last_payment.get("seen"),
+                    "payment_requests_total": last_payment.get("total_count"),
+                    "payment_requests_sample_incomplete": last_payment.get(
+                        "sample_incomplete"
+                    ),
+                    "recent_payment_requests": [
+                        {
+                            "position": r.get("position"),
+                            "status": r.get("status"),
+                            "expected_payment_date": r.get("expected_payment_date"),
+                            "total_amount": _cents_to_euros(r.get("total_amount")),
+                            "customer_amount": _cents_to_euros(
+                                r.get("customer_amount")
+                            ),
+                        }
+                        for r in last_payment.get("recent") or []
+                    ],
                 }
             return {"ledger_type": self._ledger_type, "status": "no_data"}
 

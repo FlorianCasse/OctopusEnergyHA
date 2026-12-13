@@ -388,7 +388,11 @@ query getAccountData($accountNumber: String!, $activeAt: DateTime!) {
 QUERY_GET_BILLS = """
     query paiement($ledgerNumber: String!) {
       paymentRequests(ledgerNumber: $ledgerNumber) {
-        paymentRequest(first: 1) {
+        paymentRequest(first: 10) {
+          totalCount
+          pageInfo {
+            hasNextPage
+          }
           edges {
             node {
               paymentStatus
@@ -1481,8 +1485,35 @@ class OctopusFrenchApiClient:
             (result.get("data") or {}).get("paymentRequests") or {}
         ).get("paymentRequest") or {}
 
-        edges = payment_requests.get("edges", [])
-        return edges[0].get("node") if edges else None
+        edges = payment_requests.get("edges") or []
+        # Native value/attributes: FIRST node, read before any filtering
+        # (v4.6.1 behaviour; a null first node means no data).
+        first = (edges[0] or {}).get("node") if edges else None
+        if not first:
+            return None
+        # The schema documents no ordering: the date sort only feeds the
+        # diagnostic attributes, each entry keeping its original position.
+        page_info = payment_requests.get("pageInfo") or {}
+        diag = [
+            {
+                "position": pos,
+                "status": (node.get("paymentStatus") or "").lower(),
+                "expected_payment_date": node.get("expectedPaymentDate"),
+                "total_amount": node.get("totalAmount"),
+                "customer_amount": node.get("customerAmount"),
+            }
+            for pos, edge in enumerate(edges)
+            if (node := (edge or {}).get("node"))
+        ]
+        return {
+            **first,
+            "seen": len(diag),
+            "total_count": payment_requests.get("totalCount"),
+            "sample_incomplete": bool(page_info.get("hasNextPage")),
+            "recent": sorted(
+                diag, key=lambda r: r["expected_payment_date"] or "", reverse=True
+            )[:3],
+        }
 
     async def get_all_payment_requests(
         self, ledgers: dict[str, dict[str, Any]]

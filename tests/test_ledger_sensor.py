@@ -82,3 +82,104 @@ def test_attributes_tolerate_null_amounts():
     assert attrs["payment_status"] == ""
     assert attrs["total_amount"] is None
     assert attrs["customer_amount"] is None
+
+
+def _client_with(edges, total, has_next=False):
+    from custom_components.octopus_french.octopus_french import OctopusFrenchApiClient
+
+    client = OctopusFrenchApiClient.__new__(OctopusFrenchApiClient)
+
+    async def fake(query, variables):
+        return {
+            "data": {
+                "paymentRequests": {
+                    "paymentRequest": {
+                        "totalCount": total,
+                        "pageInfo": {"hasNextPage": has_next},
+                        "edges": edges,
+                    }
+                }
+            }
+        }
+
+    client.execute_with_auth = fake
+    return client
+
+
+def _edge(status, date, total):
+    return {
+        "node": {
+            "paymentStatus": status,
+            "totalAmount": total,
+            "customerAmount": total,
+            "expectedPaymentDate": date,
+        }
+    }
+
+
+def test_native_value_unchanged_and_diagnostics_sorted():
+    """Valeur native = 1re demande ; tri par date réservé au diagnostic."""
+    import asyncio
+
+    client = _client_with(
+        [
+            _edge("FAILED", "2026-12-01", 1000),
+            _edge("CLEARED", "2026-12-10", 2000),
+            _edge("CLEARED", "2026-11-10", 3000),
+        ],
+        3,
+    )
+    node = asyncio.run(client.get_payment_requests("L"))
+    sensor = _make_sensor({"FRA_ELECTRICITY_LEDGER": node})
+    assert sensor.native_value == pytest.approx(10.0)
+    attrs = sensor.extra_state_attributes
+    assert attrs["payment_status"] == "failed"
+    assert attrs["expected_payment_date"] == "2026-12-01"
+    assert attrs["payment_requests_seen"] == 3
+    assert attrs["payment_requests_sample_incomplete"] is False
+    assert [r["expected_payment_date"] for r in attrs["recent_payment_requests"]] == [
+        "2026-12-10",
+        "2026-12-01",
+        "2026-11-10",
+    ]
+
+
+def test_more_than_page_flags_incomplete_sample():
+    """13 demandes : seules 10 lues, l'échantillon est signalé incomplet."""
+    import asyncio
+
+    edges = [_edge("CLEARED", f"2026-{m:02d}-10", 100) for m in range(1, 11)]
+    client = _client_with(edges, 13, has_next=True)
+    node = asyncio.run(client.get_payment_requests("L"))
+    attrs = _make_sensor({"FRA_ELECTRICITY_LEDGER": node}).extra_state_attributes
+    assert attrs["payment_requests_seen"] == 10
+    assert attrs["payment_requests_total"] == 13
+    assert attrs["payment_requests_sample_incomplete"] is True
+    assert len(attrs["recent_payment_requests"]) == 3
+
+
+def test_null_first_node_keeps_historic_behaviour():
+    """1er noeud nul suivi d'une demande valide : pas de donnees (v4.6.1)."""
+    import asyncio
+
+    client = _client_with([{"node": None}, _edge("CLEARED", "2026-12-10", 2000)], 2)
+    assert asyncio.run(client.get_payment_requests("L")) is None
+
+
+def test_position_distinguishes_orders():
+    """A-B-C et A-C-B donnent des positions d'origine distinctes."""
+    import asyncio
+
+    a, b, c = (
+        _edge("FAILED", "2026-12-01", 100),
+        _edge("CLEARED", "2026-12-10", 200),
+        _edge("CLEARED", "2026-11-10", 300),
+    )
+
+    def positions(edges):
+        node = asyncio.run(_client_with(edges, 3).get_payment_requests("L"))
+        attrs = _make_sensor({"FRA_ELECTRICITY_LEDGER": node}).extra_state_attributes
+        return [r["position"] for r in attrs["recent_payment_requests"]]
+
+    assert positions([a, b, c]) == [1, 0, 2]
+    assert positions([a, c, b]) == [2, 0, 1]

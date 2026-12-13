@@ -899,3 +899,36 @@ async def test_s3_outage_does_not_refresh_window_observation_time(
     for _ in range(6):
         await _cycle(coordinator, freezer, 5)
     assert coordinator.history.data["windows"][DEV][0]["seen"] == seen
+
+
+async def test_interrupted_first_import_stays_silent_until_complete(
+    hass, coordinator, freezer
+) -> None:
+    """
+    protects=premier import paginé interrompu par le plafond de 5 pages : aucun événement à la reprise, puis un événement par nouvelle clé une fois l'import terminé
+    fails_when=les anciennes clés de la page reprise déclenchent des événements historiques
+    no_claim=pagination simulée ; l'endCursor est rejoué tel quel comme dans la spec
+    """
+    events = _events(hass)
+    page = coordinator.intelligent_client.get_charging_sessions_page
+    first = iter(
+        [
+            _page([_node(T0 - timedelta(days=1, hours=i))], True, f"c{i}")
+            for i in range(5)
+        ]
+    )
+    page.side_effect = lambda *a, **k: next(first)
+    await _cycle(coordinator, freezer)
+    assert coordinator.history.meta(DEV)["history_complete"] is False
+    page.side_effect = None
+    page.return_value = _page(
+        [_node(T0 - timedelta(days=2, hours=i)) for i in range(3)]
+    )
+    await _cycle(coordinator, freezer, 31)
+    await hass.async_block_till_done()
+    assert events == []
+    assert coordinator.history.meta(DEV)["initialized"] is True
+    page.return_value = _page([_node(T0 - timedelta(hours=2))])
+    await _cycle(coordinator, freezer, 31)
+    await hass.async_block_till_done()
+    assert len(events) == 1

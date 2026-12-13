@@ -303,15 +303,24 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             meta["history_source"] = "none"
 
     def _publish(
-        self, sessions: list[dict[str, Any]], device_id: str, now: datetime
+        self,
+        sessions: list[dict[str, Any]],
+        device_id: str,
+        now: datetime,
+        complete: bool,
     ) -> None:
-        """Ingest sessions and fire one event per new key (not on first import)."""
+        """Ingest sessions and fire one event per new key (not on first import).
+
+        The first import stays silent until it is complete: a paginated first
+        import interrupted by the page cap must not emit old sessions later.
+        """
         meta = self.history.meta(device_id)
         new = self.history.ingest(sessions, now, self.hc_schedule())
         if meta.get("initialized"):
             for session in new:
                 self.hass.bus.async_fire(DISPATCH_EVENT_COMPLETED, dict(session))
-        meta["initialized"] = True
+        if complete:
+            meta["initialized"] = True
         meta["last_refresh"] = now.isoformat()
         oldest = min(
             (s for s in (parse_utc(x["start"]) for x in sessions) if s), default=None
@@ -363,7 +372,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             for node in nodes
             if (s := normalise_charging_session(node, device_id, now)) is not None
         ]
-        self._publish(sessions, device_id, now)
+        self._publish(sessions, device_id, now, complete)
         meta["history_source"] = SOURCE_S2
         meta["history_complete"] = complete
         if complete:
@@ -384,7 +393,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
             for item in items
             if (s := normalise_completed_dispatch(item, device_id, now)) is not None
         ]
-        self._publish(sessions, device_id, now)
+        self._publish(sessions, device_id, now, True)
         meta = self.history.meta(device_id)
         meta["history_source"] = SOURCE_S1
         if not meta.get("resume_after"):

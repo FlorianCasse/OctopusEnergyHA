@@ -118,6 +118,22 @@ class OctopusLedgerSensor(
                     ),
                     "expected_payment_date": last_payment.get("expectedPaymentDate"),
                     "ledger_type": self._ledger_type,
+                    # Diagnostic (no identifiers): how many requests the API
+                    # returned and the 3 most recent by expected date.
+                    "payment_requests_seen": last_payment.get("seen"),
+                    "payment_requests_total": last_payment.get("total_count"),
+                    "payment_requests_has_more": last_payment.get("has_next_page"),
+                    "recent_payment_requests": [
+                        {
+                            "status": r.get("status"),
+                            "expected_payment_date": r.get("expected_payment_date"),
+                            "total_amount": _cents_to_euros(r.get("total_amount")),
+                            "customer_amount": _cents_to_euros(
+                                r.get("customer_amount")
+                            ),
+                        }
+                        for r in last_payment.get("recent") or []
+                    ],
                 }
             return {"ledger_type": self._ledger_type, "status": "no_data"}
 

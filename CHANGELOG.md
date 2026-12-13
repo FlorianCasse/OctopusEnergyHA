@@ -1,3 +1,12 @@
+## [4.6.2] - 2026-12-13
+
+### 🔍 Diagnostic — `payment_status` des capteurs Facture
+
+Observation : `payment_status: failed` alors qu'aucun paiement en échec n'est visible dans le compte. Doc publique Kraken (developer.oefr-kraken.energy, `paymentRequests` / `PaymentRequestType`) : `paymentStatus` est une `String` libre (valeurs non documentées), `paymentRequest` n'a ni tri ni filtre documentés (seulement `first/last/after/before`), et le nœud n'a aucun lien facture/ledger ni autre date que `expectedPaymentDate`. Avec `first: 1`, la demande affichée pouvait donc être une ancienne tentative.
+
+- La requête lit maintenant les 10 premières demandes et retient celle dont `expectedPaymentDate` est la plus récente (égalité : ordre API).
+- Nouveaux attributs de diagnostic, sans identifiant : `payment_requests_seen`, `payment_requests_total`, `payment_requests_has_more`, `recent_payment_requests` (statut, date, montants des 3 plus récentes).
+
 ## [4.6.1] - 2026-12-13
 
 ### 🐛 Correctif — historique des smart-charges : repli S1 sur toute erreur S2

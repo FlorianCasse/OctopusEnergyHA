@@ -82,3 +82,55 @@ def test_attributes_tolerate_null_amounts():
     assert attrs["payment_status"] == ""
     assert attrs["total_amount"] is None
     assert attrs["customer_amount"] is None
+
+
+def test_latest_request_selected_and_diagnostics():
+    """La demande retenue est la plus récente par date ; diagnostic exposé."""
+    from custom_components.octopus_french.octopus_french import OctopusFrenchApiClient
+
+    def edge(status, date, total=1000):
+        return {
+            "node": {
+                "paymentStatus": status,
+                "totalAmount": total,
+                "customerAmount": total,
+                "expectedPaymentDate": date,
+            }
+        }
+
+    client = OctopusFrenchApiClient.__new__(OctopusFrenchApiClient)
+
+    async def fake(query, variables):
+        return {
+            "data": {
+                "paymentRequests": {
+                    "paymentRequest": {
+                        "totalCount": 3,
+                        "pageInfo": {"hasNextPage": False},
+                        "edges": [
+                            edge("FAILED", "2026-12-01"),
+                            edge("CLEARED", "2026-12-10"),
+                            edge("CLEARED", "2026-11-10"),
+                        ],
+                    }
+                }
+            }
+        }
+
+    client.execute_with_auth = fake
+    import asyncio
+
+    node = asyncio.run(client.get_payment_requests("L"))
+    assert node["paymentStatus"] == "CLEARED"
+    assert node["expectedPaymentDate"] == "2026-12-10"
+    sensor = _make_sensor({"FRA_ELECTRICITY_LEDGER": node})
+    attrs = sensor.extra_state_attributes
+    assert attrs["payment_status"] == "cleared"
+    assert attrs["payment_requests_seen"] == 3
+    assert attrs["payment_requests_total"] == 3
+    assert attrs["payment_requests_has_more"] is False
+    assert [r["status"] for r in attrs["recent_payment_requests"]] == [
+        "cleared",
+        "failed",
+        "cleared",
+    ]

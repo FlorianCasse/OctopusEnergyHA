@@ -118,11 +118,14 @@ class OctopusLedgerSensor(
                     ),
                     "expected_payment_date": last_payment.get("expectedPaymentDate"),
                     "ledger_type": self._ledger_type,
-                    # Diagnostic (no identifiers): how many requests the API
-                    # returned and the 3 most recent by expected date.
+                    # Diagnostic (no identifiers): how many requests were read;
+                    # sample_incomplete=True means more exist, so the 3 listed
+                    # (sorted by expected date) may not be the latest.
                     "payment_requests_seen": last_payment.get("seen"),
                     "payment_requests_total": last_payment.get("total_count"),
-                    "payment_requests_has_more": last_payment.get("has_next_page"),
+                    "payment_requests_sample_incomplete": last_payment.get(
+                        "sample_incomplete"
+                    ),
                     "recent_payment_requests": [
                         {
                             "status": r.get("status"),

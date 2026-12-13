@@ -1492,16 +1492,16 @@ class OctopusFrenchApiClient:
         ]
         if not nodes:
             return None
-        # The public schema documents no ordering for paymentRequest, so the
-        # first edge is not guaranteed to be the latest: pick the request with
-        # the latest expectedPaymentDate (ties keep the API order).
-        latest = max(nodes, key=lambda n: n.get("expectedPaymentDate") or "")
+        # Native value/attributes keep the first edge (historic behaviour).
+        # The schema documents no ordering, so the date sort below only feeds
+        # the diagnostic attributes.
+        first = nodes[0]
         page_info = payment_requests.get("pageInfo") or {}
         return {
-            **latest,
+            **first,
             "seen": len(nodes),
             "total_count": payment_requests.get("totalCount"),
-            "has_next_page": page_info.get("hasNextPage"),
+            "sample_incomplete": bool(page_info.get("hasNextPage")),
             "recent": sorted(
                 (
                     {

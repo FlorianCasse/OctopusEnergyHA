@@ -115,6 +115,9 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         self._monotonic = time.monotonic
         self._last_collect_started: float | None = None
         self._handled_windows: set[tuple[str, str, str]] = set()
+        # End times of SMART windows seen, kept even if S3 later drops the window.
+        self._deadlines: dict[tuple[str, str, str], datetime] = {}
+        self._fresh_windows: dict[str, list[dict[str, Any]]] = {}
         self._s2_disabled = False
         self._s2_reduced = False
         self._s2_400_count = 0
@@ -186,7 +189,9 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                 "Planned dispatches not refreshed, keeping previous windows: %s", err
             )
             return
-        self._windows[device_id] = [w for w in windows if isinstance(w, dict)]
+        usable = [w for w in windows if isinstance(w, dict)]
+        self._windows[device_id] = usable
+        self._fresh_windows[device_id] = list(usable)
         self._planned_fetched_at[device_id] = dt_util.utcnow()
 
     # -- Smart-charge history (lot 2) -------------------------------------------
@@ -220,26 +225,31 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
         return bool(self._ended_unhandled_windows(now))
 
     def _ended_unhandled_windows(self, now: datetime) -> set[tuple[str, str, str]]:
-        ended: set[tuple[str, str, str]] = set()
-        for device_id, windows in self._windows.items():
-            for window in windows:
-                if (window.get("type") or "").upper() != "SMART":
-                    continue
-                end = parse_utc(window.get("end"))
-                key = (device_id, str(window.get("start")), str(window.get("end")))
-                if end is not None and end <= now and key not in self._handled_windows:
-                    ended.add(key)
-        return ended
+        return {key for key, end in self._deadlines.items() if end <= now}
 
     async def _async_maybe_collect_history(self, devices: list[dict[str, Any]]) -> None:
         """Collect the history when due; a failure never fails the cycle."""
         now = dt_util.utcnow()
-        for device_id, windows in self._windows.items():
-            self.history.update_windows(device_id, windows, now)
+        changed = False
+        for device_id, windows in self._fresh_windows.items():
+            changed |= self.history.update_windows(device_id, windows, now)
+            for window in windows:
+                end = parse_utc(window.get("end"))
+                key = (device_id, str(window.get("start")), str(window.get("end")))
+                if (
+                    (window.get("type") or "").upper() == "SMART"
+                    and end is not None
+                    and key not in self._handled_windows
+                ):
+                    self._deadlines[key] = end
+        if changed:
+            await self.history.async_save()
         if not self._should_collect(now):
             return
         self._last_collect_started = self._monotonic()
-        self._handled_windows |= self._ended_unhandled_windows(now)
+        for key in self._ended_unhandled_windows(now):
+            self._handled_windows.add(key)
+            del self._deadlines[key]
         device_ids = [d["id"] for d in devices if d.get("id")]
         try:
             try:
@@ -420,6 +430,7 @@ class OctopusIntelligentDataUpdateCoordinator(DataUpdateCoordinator):
                     return self.data
 
             preferences: dict[str, Any] = {}
+            self._fresh_windows = {}
             self._devices_complete = getattr(devices, "complete", True)
 
             if devices:

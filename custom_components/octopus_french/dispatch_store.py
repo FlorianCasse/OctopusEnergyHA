@@ -369,8 +369,16 @@ class DispatchHistory:
 
     def update_windows(
         self, device_id: str, windows: list[dict[str, Any]], now: datetime
-    ) -> None:
-        """Merge the S3 windows seen; keyed by (start, type), latest end wins."""
+    ) -> bool:
+        """Merge windows seen in a fresh S3 answer; return True if they changed.
+
+        Keyed by (start, type), latest end wins. ``seen`` is the time of the last
+        real observation: callers must not pass cached windows.
+        """
+        before = {
+            (w["start"], w["type"], w["end"])
+            for w in self.data["windows"].get(device_id, [])
+        }
         kept = {
             (w["start"], w["type"]): w
             for w in self.data["windows"].get(device_id, [])
@@ -391,6 +399,7 @@ class DispatchHistory:
                 "seen": _iso(now),
             }
         self.data["windows"][device_id] = list(kept.values())
+        return before != {(w["start"], w["type"], w["end"]) for w in kept.values()}
 
     def _corroborated_smart(self, session: dict[str, Any]) -> bool:
         start, end = parse_utc(session["start"]), parse_utc(session["end"])

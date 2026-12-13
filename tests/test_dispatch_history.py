@@ -819,3 +819,83 @@ async def test_first_start_mid_month_does_not_cover_the_month(
     assert attrs["history_complete"] is True
     assert attrs["smart_kwh_current_month"] is None
     assert attrs["smart_kwh_previous_month"] is None
+
+
+def _smart_window(start: datetime, end: datetime) -> dict[str, Any]:
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "type": "SMART",
+        "energyAddedKwh": "3",
+    }
+
+
+async def test_early_collect_survives_s3_dropping_the_ended_window(
+    coordinator, freezer
+) -> None:
+    """
+    protects=fenêtre finissant à 12:08, retirée par S3 à 12:10 : la collecte anticipée a lieu à 12:10, pas à 12:30
+    fails_when=la fenêtre retirée avant la recherche des fins fait sauter la collecte anticipée
+    no_claim=échéances gardées en mémoire seulement (perdues au redémarrage, rattrapées par la cadence de 30 min)
+    """
+    window = _smart_window(T0 + timedelta(minutes=2), T0 + timedelta(minutes=8))
+    page = coordinator.intelligent_client.get_flex_planned_dispatches
+    page.return_value = [window]
+    await _cycle(coordinator, freezer)  # 12:00, collecte de démarrage
+    await _cycle(coordinator, freezer, 5)  # 12:05, fenêtre en cours
+    assert _s2_calls(coordinator) == 1
+    page.return_value = []
+    await _cycle(coordinator, freezer, 5)  # 12:10, fenêtre déjà retirée
+    assert _s2_calls(coordinator) == 2
+    await _cycle(coordinator, freezer, 5)
+    assert _s2_calls(coordinator) == 2
+
+
+async def test_new_windows_are_persisted_without_a_collection(
+    hass, hass_storage, coordinator, freezer
+) -> None:
+    """
+    protects=une fenêtre découverte à +5 min est sauvegardée même sans collecte, et corrobore un S1 après redémarrage
+    fails_when=le redémarrage à +10 min suivi d'une liste S3 vide prive S1 de sa corroboration
+    no_claim=redémarrage simulé par un nouveau coordinateur sur le même Store
+    """
+    from custom_components.octopus_french.dispatch_store import (
+        normalise_completed_dispatch,
+    )
+
+    await _cycle(coordinator, freezer)  # collecte de démarrage, aucune fenêtre
+    window = _smart_window(T0 + timedelta(minutes=6), T0 + timedelta(minutes=8))
+    coordinator.intelligent_client.get_flex_planned_dispatches.return_value = [window]
+    await _cycle(coordinator, freezer, 5)
+    assert _s2_calls(coordinator) == 1  # pas de collecte, mais :
+    reloaded = OctopusIntelligentDataUpdateCoordinator(
+        hass, coordinator.api_client, "A-TEST", coordinator.config_entry
+    )
+    await reloaded.history.async_load()
+    assert [w["start"] for w in reloaded.history.data["windows"][DEV]] == [
+        window["start"]
+    ]
+    item = {"start": window["start"], "end": window["end"], "delta": "-2"}
+    s1 = normalise_completed_dispatch(item, DEV, T0 + timedelta(minutes=30))
+    reloaded.history.ingest([s1], T0 + timedelta(minutes=30), None)
+    assert reloaded.history.device_sessions(DEV)[0]["type"] == "SMART"
+
+
+async def test_s3_outage_does_not_refresh_window_observation_time(
+    coordinator, freezer
+) -> None:
+    """
+    protects=en panne S3, la date d'observation des fenêtres reste celle de la dernière réponse réelle
+    fails_when=chaque cycle réécrit seen avec l'heure courante : fenêtre prolongée indéfiniment
+    no_claim=rétention de 48 h non rejouée ici
+    """
+    window = _smart_window(T0 + timedelta(hours=1), T0 + timedelta(hours=2))
+    coordinator.intelligent_client.get_flex_planned_dispatches.return_value = [window]
+    await _cycle(coordinator, freezer)
+    seen = coordinator.history.data["windows"][DEV][0]["seen"]
+    coordinator.intelligent_client.get_flex_planned_dispatches.side_effect = (
+        OctopusConnectionError("net")
+    )
+    for _ in range(6):
+        await _cycle(coordinator, freezer, 5)
+    assert coordinator.history.data["windows"][DEV][0]["seen"] == seen

@@ -4,9 +4,13 @@ import json
 import logging
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -251,8 +255,23 @@ async def async_setup_entry(
                     OctopusIntelligentPlannedDispatchesSensor(
                         intelligent_coordinator, device_id, device_name
                     ),
+                    OctopusIntelligentCompletedDispatchesSensor(
+                        intelligent_coordinator, device_id, device_name
+                    ),
+                    OctopusIntelligentSmartChargeEnergySensor(
+                        intelligent_coordinator, device_id, device_name
+                    ),
                 ]
             )
+            if intelligent_coordinator.hc_schedule() is not None:
+                entities.append(
+                    OctopusIntelligentSmartChargeEnergySensor(
+                        intelligent_coordinator,
+                        device_id,
+                        device_name,
+                        outside_hc=True,
+                    )
+                )
 
     async_add_entities(entities)
 
@@ -626,3 +645,105 @@ class OctopusIntelligentPlannedDispatchesSensor(
                 dispatches_detail, ensure_ascii=False, indent=2
             ),
         }
+
+
+class _OctopusIntelligentHistorySensor(
+    CoordinatorEntity[OctopusIntelligentDataUpdateCoordinator], SensorEntity
+):
+    """Base of the smart-charge history sensors (state comes from the Store)."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: OctopusIntelligentDataUpdateCoordinator,
+        device_id: str,
+        device_name: str,
+        suffix: str,
+        translation_key: str,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        self._device_id = device_id
+        self._attr_unique_id = f"{DOMAIN}_{device_id}_{suffix}"
+        self._attr_translation_key = translation_key
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device_id)}, name=device_name, model=device_name
+        )
+
+
+class OctopusIntelligentCompletedDispatchesSensor(_OctopusIntelligentHistorySensor):
+    """End of the last SMART session; the history lives in the attributes."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:ev-station"
+
+    def __init__(
+        self,
+        coordinator: OctopusIntelligentDataUpdateCoordinator,
+        device_id: str,
+        device_name: str,
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(
+            coordinator,
+            device_id,
+            device_name,
+            "completed_dispatches",
+            "completed_dispatches",
+        )
+
+    @property
+    def native_value(self):
+        """End of the most recent SMART session (None = unknown)."""
+        return self.coordinator.history.last_smart_end(self._device_id)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """History status, month totals (by charge month) and recent sessions."""
+        history = self.coordinator.history
+        meta = history.meta(self._device_id)
+        now = dt_util.utcnow()
+        attributes: dict[str, Any] = {
+            "history_source": meta.get("history_source") or "none",
+            "history_complete": meta.get("history_complete"),
+            "history_depth_observed_days": meta.get("history_depth_observed_days"),
+            "last_refresh": meta.get("last_refresh"),
+            "overcredited_kwh": history.overcredited_kwh(self._device_id),
+        }
+        attributes.update(
+            history.monthly_totals(
+                self._device_id, now, self.coordinator.hc_schedule() is not None
+            )
+        )
+        attributes["sessions"] = history.sessions_attribute(self._device_id)
+        return attributes
+
+
+class OctopusIntelligentSmartChargeEnergySensor(_OctopusIntelligentHistorySensor):
+    """Monotonic cumul of piloted energy (counted when the API publishes it)."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self,
+        coordinator: OctopusIntelligentDataUpdateCoordinator,
+        device_id: str,
+        device_name: str,
+        outside_hc: bool = False,
+    ) -> None:
+        """Initialize the sensor."""
+        self._field = "smart_outside_hc_kwh" if outside_hc else "smart_kwh"
+        suffix = (
+            "smart_charge_energy_outside_hc" if outside_hc else "smart_charge_energy"
+        )
+        super().__init__(coordinator, device_id, device_name, suffix, suffix)
+
+    @property
+    def native_value(self) -> float:
+        """Cumul in kWh."""
+        return round(self.coordinator.history.totals(self._device_id)[self._field], 3)

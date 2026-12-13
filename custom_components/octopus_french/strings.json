@@ -1383,6 +1383,15 @@
       "planned_dispatches": {
         "name": "Charging windows"
       },
+      "completed_dispatches": {
+        "name": "Completed smart charges"
+      },
+      "smart_charge_energy": {
+        "name": "Smart charge energy"
+      },
+      "smart_charge_energy_outside_hc": {
+        "name": "Smart charge energy outside off-peak"
+      },
       "credit_balance": {
         "name": "Pot balance",
         "state_attributes": {

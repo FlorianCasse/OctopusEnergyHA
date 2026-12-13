@@ -5,7 +5,7 @@
 Observation : `payment_status: failed` alors qu'aucun paiement en échec n'est visible dans le compte. Doc publique Kraken (developer.oefr-kraken.energy, `paymentRequests` / `PaymentRequestType`) : `paymentStatus` est une `String` libre (valeurs non documentées ; seule la valeur normalisée en minuscules est connue côté capteur), `paymentRequest` n'a ni tri ni filtre documentés, et le nœud n'a aucun lien facture/ledger ni autre date que `expectedPaymentDate`. La cause n'est pas établie : un changement de statut entre deux lectures ne prouve ni l'ordre initial ni un nouvel essai réussi sur la même facture.
 
 - Valeur native et attributs existants **inchangés** (première demande renvoyée par l'API).
-- La requête lit 10 demandes ; nouveaux attributs de diagnostic sans identifiant : `payment_requests_seen`, `payment_requests_total`, `payment_requests_sample_incomplete` (vrai = il en existe d'autres, l'échantillon peut ne pas contenir les plus récentes), `recent_payment_requests` (3 plus récentes de l'échantillon par échéance : statut, date, montants).
+- La requête lit 10 demandes ; nouveaux attributs de diagnostic sans identifiant : `payment_requests_seen`, `payment_requests_total`, `payment_requests_sample_incomplete` (vrai = il en existe d'autres, l'échantillon peut ne pas contenir les plus récentes), `recent_payment_requests` (3 plus récentes de l'échantillon par échéance : position d'origine dans la page API, statut, date, montants). Le premier nœud est lu avant tout filtrage ; s'il est nul, comportement 4.6.1 (pas de données).
 
 ## [4.6.1] - 2026-12-13
 

@@ -128,6 +128,7 @@ class OctopusLedgerSensor(
                     ),
                     "recent_payment_requests": [
                         {
+                            "position": r.get("position"),
                             "status": r.get("status"),
                             "expected_payment_date": r.get("expected_payment_date"),
                             "total_amount": _cents_to_euros(r.get("total_amount")),

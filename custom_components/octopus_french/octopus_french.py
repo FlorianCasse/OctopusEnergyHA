@@ -1485,35 +1485,33 @@ class OctopusFrenchApiClient:
             (result.get("data") or {}).get("paymentRequests") or {}
         ).get("paymentRequest") or {}
 
-        nodes = [
-            node
-            for edge in payment_requests.get("edges") or []
+        edges = payment_requests.get("edges") or []
+        # Native value/attributes: FIRST node, read before any filtering
+        # (v4.6.1 behaviour; a null first node means no data).
+        first = (edges[0] or {}).get("node") if edges else None
+        if not first:
+            return None
+        # The schema documents no ordering: the date sort only feeds the
+        # diagnostic attributes, each entry keeping its original position.
+        page_info = payment_requests.get("pageInfo") or {}
+        diag = [
+            {
+                "position": pos,
+                "status": (node.get("paymentStatus") or "").lower(),
+                "expected_payment_date": node.get("expectedPaymentDate"),
+                "total_amount": node.get("totalAmount"),
+                "customer_amount": node.get("customerAmount"),
+            }
+            for pos, edge in enumerate(edges)
             if (node := (edge or {}).get("node"))
         ]
-        if not nodes:
-            return None
-        # Native value/attributes keep the first edge (historic behaviour).
-        # The schema documents no ordering, so the date sort below only feeds
-        # the diagnostic attributes.
-        first = nodes[0]
-        page_info = payment_requests.get("pageInfo") or {}
         return {
             **first,
-            "seen": len(nodes),
+            "seen": len(diag),
             "total_count": payment_requests.get("totalCount"),
             "sample_incomplete": bool(page_info.get("hasNextPage")),
             "recent": sorted(
-                (
-                    {
-                        "status": (n.get("paymentStatus") or "").lower(),
-                        "expected_payment_date": n.get("expectedPaymentDate"),
-                        "total_amount": n.get("totalAmount"),
-                        "customer_amount": n.get("customerAmount"),
-                    }
-                    for n in nodes
-                ),
-                key=lambda r: r["expected_payment_date"] or "",
-                reverse=True,
+                diag, key=lambda r: r["expected_payment_date"] or "", reverse=True
             )[:3],
         }
 

@@ -1,3 +1,13 @@
+## [4.8.0] - 2026-12-14
+
+### ✨ Nouveauté — tableau journalier HP/HC du mois (comparatif Octopus vs Tempo)
+
+Le capteur `latest_reading` expose l'attribut `daily_hp_hc_month` : une entrée par jour calendaire (00h-24h, heure de Paris) du mois courant, `{date, hp_kwh, hc_kwh}`. Un registre absent du relevé vaut `null` (jamais 0). Aucune requête API en plus : ce sont les relevés journaliers déjà lus. Remis à zéro avec le mois.
+
+### 🔍 Diagnostic — service `probe_measurement_granularity`
+
+Service administrateur en **lecture seule** : une requête de mesures sur la veille (`HALF_HOUR_INTERVAL` par défaut, ou `HOUR_INTERVAL`) pour savoir si une courbe infra-journalière existe. Il ne renvoie que `{frequency, available, step_minutes, reason}` ; aucune valeur, date, identifiant ni corps de réponse n'est renvoyé ni journalisé. Une fréquence refusée par l'API donne `reason: rejected`.
+
 ## [4.7.0] - 2026-12-13
 
 ### ✨ Nouveauté — crédit cagnotte estimé du mois (mode ESTIMATION)

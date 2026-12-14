@@ -632,6 +632,27 @@ service: octopus_french.force_update
 - Pour obtenir les dernières données sans attendre l'intervalle automatique
 - En cas de problème de synchronisation
 
+### `octopus_french.probe_measurement_granularity`
+
+Diagnostic **en lecture seule** (administrateur) : une seule requête de mesures sur la veille pour savoir si l'API expose une courbe infra-journalière du Linky. Réponse uniquement `{frequency, available, step_minutes, reason}` (`reason` : `ok`, `empty`, `rejected`, `no_meter`, `no_entry`) ; aucune valeur de consommation, date, identifiant ni corps de réponse n'est renvoyé ni journalisé.
+
+```yaml
+service: octopus_french.probe_measurement_granularity
+data:
+  frequency: HALF_HOUR_INTERVAL # ou HOUR_INTERVAL
+```
+
+### Attribut `daily_hp_hc_month` (capteur `latest_reading`)
+
+Tableau journalier du mois courant (jours calendaires 00h-24h, heure de Paris), sans appel API supplémentaire :
+
+```yaml
+daily_hp_hc_month:
+  - { date: "2026-12-01", hp_kwh: 10.2, hc_kwh: 31.5 }
+```
+
+Un registre absent du relevé vaut `null` (jamais `0`). Sert de base au comparatif Octopus vs Tempo de la carte maison-panel.
+
 ---
 
 ## 💡 Exemples d'automatisations

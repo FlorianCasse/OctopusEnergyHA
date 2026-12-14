@@ -27,6 +27,7 @@ from ..utils import (
     get_tempo_color_for_prm,
     is_off_peak_at,
     is_tempo_contract,
+    month_daily_hphc,
     normalize_consumption_label,
     normalize_provider_calendar,
     reading_local_day,
@@ -612,6 +613,7 @@ class OctopusLatestReadingSensor(
                             )
                     break
 
+        attributes["daily_hp_hc_month"] = month_daily_hphc(readings, tempo=tempo)
         return attributes
 
 

@@ -1510,6 +1510,16 @@
         }
       }
     },
+    "probe_measurement_granularity": {
+      "name": "Sonder la granularité des mesures",
+      "description": "Diagnostic en lecture seule : une requête de mesures sur la veille pour savoir si une courbe infra-journalière existe. Ne renvoie que la disponibilité et le pas en minutes, jamais de valeurs.",
+      "fields": {
+        "frequency": {
+          "name": "Fréquence",
+          "description": "Type d'intervalle à tester."
+        }
+      }
+    },
     "purge_orphan_statistics": {
       "name": "Purger les statistiques orphelines",
       "description": "Liste les séries de statistiques qu'aucun compteur actif ne peut plus alimenter, par exemple après un changement d'offre. Sans confirmation, rien n'est supprimé.",

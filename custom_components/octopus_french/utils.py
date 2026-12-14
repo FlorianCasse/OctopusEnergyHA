@@ -4,6 +4,7 @@ import logging
 import re
 import unicodedata
 from datetime import date, datetime, time, timedelta, tzinfo
+from itertools import pairwise
 from typing import Any
 
 from homeassistant.util import dt as dt_util
@@ -850,3 +851,75 @@ def gas_month_total(gas_data: dict[str, Any], month: str) -> float:
         if day.strftime("%Y-%m") == month
     )
     return round(total, 2)
+
+
+def summarize_measurement_granularity(starts: list[str | None]) -> dict[str, Any]:
+    """Reduce the `startAt` values of a probe to availability and step.
+
+    Only the median gap between consecutive starts leaves this function: no
+    measurement value, timestamp or identifier is returned.
+    """
+    parsed = sorted(
+        moment
+        for value in starts
+        if value and (moment := dt_util.parse_datetime(value)) is not None
+    )
+    if len(parsed) < 2:
+        return {"available": False, "step_minutes": None, "reason": "empty"}
+    gaps = sorted(
+        round((later - earlier).total_seconds() / 60)
+        for earlier, later in pairwise(parsed)
+    )
+    step = gaps[len(gaps) // 2]
+    return {
+        "available": step < 24 * 60,
+        "step_minutes": step,
+        "reason": "ok",
+    }
+
+
+_HP_LABELS = {"HEURES_PLEINES", "HEURES_PLEINES_ETE", "HEURES_PLEINES_HIVER"}
+_HC_LABELS = {"HEURES_CREUSES", "HEURES_CREUSES_ETE", "HEURES_CREUSES_HIVER"}
+
+
+def month_daily_hphc(
+    readings: list[dict[str, Any]], today: date | None = None, *, tempo: bool = False
+) -> list[dict[str, Any]]:
+    """Return the current local month's daily HP/HC table (kWh), oldest first.
+
+    One entry per calendar day (00h-24h, local) with a reading:
+    `{"date": "YYYY-MM-DD", "hp_kwh": float | None, "hc_kwh": float | None}`.
+    A register absent from a reading is `None`, never 0, so a consumer can tell
+    "no data" from "no consumption".
+    """
+    today = today or dt_util.now().date()
+    days: dict[date, dict[str, float | None]] = {}
+    for reading in readings:
+        day = reading_local_day(reading.get("startAt"))
+        if day is None or (day.year, day.month) != (today.year, today.month):
+            continue
+        entry = days.setdefault(day.date(), {"hp_kwh": None, "hc_kwh": None})
+        for stat in (reading.get("metaData") or {}).get("statistics", []):
+            normalized = normalize_consumption_label(stat.get("label", ""), tempo=tempo)
+            key = (
+                "hp_kwh"
+                if normalized in _HP_LABELS
+                else "hc_kwh"
+                if normalized in _HC_LABELS
+                else None
+            )
+            if key is None or stat.get("value") is None:
+                continue
+            try:
+                value = float(stat["value"])
+            except (TypeError, ValueError):
+                continue
+            entry[key] = (entry[key] or 0.0) + value
+    return [
+        {
+            "date": day.isoformat(),
+            "hp_kwh": None if v["hp_kwh"] is None else round(v["hp_kwh"], 3),
+            "hc_kwh": None if v["hc_kwh"] is None else round(v["hc_kwh"], 3),
+        }
+        for day, v in sorted(days.items())
+    ]

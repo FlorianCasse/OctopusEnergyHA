@@ -668,3 +668,39 @@ async def test_incomplete_s2_page_does_not_advance_success(
     await coordinator.async_refresh()
     assert coordinator.history.meta(DEV)["history_complete"] is False
     assert coordinator.credit.data["last_collect_ok_at"] == first_ok
+
+
+def test_daily_credit_by_paris_day_and_sums_to_the_month(
+    credit: CreditEstimate,
+) -> None:
+    """Crédit par jour (heure de Paris) : somme = crédit du mois, recharge du jour J à part."""
+    _fold(credit, DAY)
+    # Session de 23:00Z le 12/12 = 00:00 Paris le 13/12 : tout le 13/12.
+    sessions = [
+        *DAY,
+        _session("2026-12-14T10:00:00Z", "2026-12-14T11:00:00Z", 5.0),
+    ]
+    _fold(credit, sessions, now=NOW + timedelta(days=1))
+    attrs = credit.attributes(NOW + timedelta(days=1))
+    per_day = attrs["credit_par_jour"]
+    assert per_day == {"2026-12-13": round(13.64 * 0.08, 4), "2026-12-14": 0.4}
+    assert round(sum(per_day.values()), 2) == credit.native_value(
+        NOW + timedelta(days=1)
+    )
+    # Une recharge à J n'est pas dans le crédit arrêté à J-1.
+    assert round(sum(v for d, v in per_day.items() if d <= "2026-12-13"), 2) == round(
+        13.64 * 0.08, 2
+    )
+
+
+def test_daily_credit_excludes_boost_and_other_months(credit: CreditEstimate) -> None:
+    _fold(
+        credit,
+        [
+            *DAY,
+            _session("2026-12-13T14:00:00Z", "2026-12-13T15:00:00Z", 9.0, kind="BOOST"),
+        ],
+    )
+    per_day = credit.attributes(NOW)["credit_par_jour"]
+    assert per_day == {"2026-12-13": round(13.64 * 0.08, 4)}
+    assert credit.daily_credit("2026-11") == {}

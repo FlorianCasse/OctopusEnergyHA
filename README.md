@@ -653,6 +653,8 @@ daily_hp_hc_month:
 
 Un registre absent du relevé vaut `null` (jamais `0`). Sert de base au comparatif Octopus vs Tempo de la carte maison-panel.
 
+Le capteur `credit_estimate` expose de même `credit_par_jour` (`{"2026-12-13": 1.09, …}`, EUR, jour de début de session en heure de Paris, mois courant) : la somme des jours égale l'état du capteur.
+
 ---
 
 ## 💡 Exemples d'automatisations

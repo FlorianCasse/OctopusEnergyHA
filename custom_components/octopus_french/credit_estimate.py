@@ -318,6 +318,23 @@ class CreditEstimate:
             "nb_sessions": len(counted),
         }
 
+    def daily_credit(self, month: str) -> dict[str, float]:
+        """Flat credit (EUR) of a month per local (Europe/Paris) day of session start.
+
+        Derived from the already deduplicated records (no API call); only counted
+        sessions of `month`. A session spanning midnight counts on its start day.
+        """
+        days: dict[str, float] = {}
+        for record in self.data["records"].values():
+            if record["month"] != month or not record["counted"]:
+                continue
+            start = parse_utc(record["start"])
+            if start is None:
+                continue
+            day = start.astimezone(LOCAL_TZ).date().isoformat()
+            days[day] = days.get(day, 0.0) + record["kwh"] * self.flat_rate
+        return {day: round(value, 4) for day, value in sorted(days.items())}
+
     def _mode_b(self, summary: dict[str, Any]) -> float | None:
         if self.rates is None or summary["kwh_hp"] is None:
             return None
@@ -389,6 +406,7 @@ class CreditEstimate:
                 if has_prev
                 else None
             ),
+            "credit_par_jour": self.daily_credit(current),
             "cumul_depuis": data["since"],
             "credit_estime_cumul_depuis_debut_eur": _round(total_flat),
             "solde_cagnotte_debut_cumul": data["balance_start"],

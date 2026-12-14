@@ -16,7 +16,7 @@ import aiohttp
 import jwt
 
 from .const import TARIFF_TYPE_HPHC_TWO_SEASON, TWO_SEASON_TEMPORAL_CLASS_CODES
-from .utils import is_electricity_meter_active
+from .utils import is_electricity_meter_active, summarize_measurement_granularity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1412,6 +1412,49 @@ class OctopusFrenchApiClient:
             reading_frequency,
         )
         return all_nodes
+
+    async def probe_measurement_granularity(
+        self,
+        property_id: str,
+        market_supply_point_id: str,
+        start_at: str,
+        end_at: str,
+        reading_frequency: str,
+    ) -> dict[str, Any]:
+        """Read-only probe: one measurements request over a short window.
+
+        Returns only ``{"available": bool, "step_minutes": int | None,
+        "reason": str}``; no measurement value, identifier or raw body leaves
+        this method (nothing is logged either).
+        """
+        filter_content = {
+            "readingFrequencyType": reading_frequency,
+            "marketSupplyPointId": market_supply_point_id,
+        }
+        query = FRAGMENT_INTERVAL_MEASUREMENT + "\n" + QUERY_GET_MEASUREMENTS
+        variables = {
+            "propertyId": property_id,
+            "startAt": start_at,
+            "endAt": end_at,
+            "utilityFilters": [{"electricityFilters": filter_content}],
+            "first": 100,
+            "after": None,
+        }
+        try:
+            result = await self.execute_with_auth(
+                query=query, variables=variables, log_errors=False
+            )
+        except OctopusRateLimitError:
+            raise
+        except OctopusConnectionError:
+            return {"available": False, "step_minutes": None, "reason": "rejected"}
+        if "errors" in result:
+            return {"available": False, "step_minutes": None, "reason": "rejected"}
+        measurements = ((result.get("data") or {}).get("property") or {}).get(
+            "measurements"
+        ) or {}
+        starts = [edge["node"].get("startAt") for edge in measurements.get("edges", [])]
+        return summarize_measurement_granularity(starts)
 
     async def get_gas_readings(
         self,

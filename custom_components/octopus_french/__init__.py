@@ -3,7 +3,7 @@
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 # HA >= 2026.10 redirige voluptuous vers probatio à l'exécution, mais pyright voit
 # deux types de Schema distincts : d'où les « pyright: ignore » sur les schémas.
@@ -45,6 +45,7 @@ from .const import (
     CONF_REFRESH_TOKEN_EXPIRY,
     DOMAIN,
     SERVICE_FORCE_UPDATE,
+    SERVICE_PROBE_MEASUREMENT_GRANULARITY,
     SERVICE_PURGE_ORPHAN_STATISTICS,
     SERVICE_RECOMPUTE_STATISTICS,
 )
@@ -159,6 +160,39 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
         return {"statistic_ids": orphans, "deleted": call.data["confirm"]}
 
+    async def handle_probe_measurement_granularity(
+        call: ServiceCall,
+    ) -> ServiceResponse:
+        """Read-only probe: is a sub-daily Linky curve exposed? One request."""
+        frequency = call.data["frequency"]
+        entries = [
+            entry
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            if entry.state is ConfigEntryState.LOADED
+        ]
+        if not entries:
+            return {"available": False, "step_minutes": None, "reason": "no_entry"}
+        coordinator = entries[0].runtime_data.coordinator
+        data = coordinator.data or {}
+        meters = [
+            meter
+            for meter in data.get("supply_points", {}).get("electricity", [])
+            if meter.get("prm")
+        ]
+        if not meters:
+            return {"available": False, "step_minutes": None, "reason": "no_meter"}
+        meter = meters[0]
+        end = dt_util.start_of_local_day(dt_util.now())
+        start = end - timedelta(days=1)
+        result = await coordinator.api_client.probe_measurement_granularity(
+            meter.get("property_id") or data["account_id"],
+            meter["prm"],
+            start.isoformat(),
+            end.isoformat(),
+            frequency,
+        )
+        return {"frequency": frequency, **result}
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_FORCE_UPDATE,
@@ -185,6 +219,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         handle_purge_orphan_statistics,
         schema=vol.Schema({vol.Optional("confirm", default=False): cv.boolean}),  # pyright: ignore[reportArgumentType]
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    async_register_admin_service(
+        hass,
+        DOMAIN,
+        SERVICE_PROBE_MEASUREMENT_GRANULARITY,
+        handle_probe_measurement_granularity,
+        schema=vol.Schema(  # pyright: ignore[reportArgumentType]
+            {
+                vol.Optional("frequency", default="HALF_HOUR_INTERVAL"): vol.In(
+                    ["HALF_HOUR_INTERVAL", "HOUR_INTERVAL"]
+                )
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
     )
     return True
 

@@ -59,6 +59,7 @@ PREVIOUS_MONTH_OVERLAP_DAYS = 7
 SERVICE_FORCE_UPDATE = "force_update"
 SERVICE_RECOMPUTE_STATISTICS = "recompute_statistics"
 SERVICE_PURGE_ORPHAN_STATISTICS = "purge_orphan_statistics"
+SERVICE_PROBE_MEASUREMENT_GRANULARITY = "probe_measurement_granularity"
 
 ISSUE_HC_FALLBACK_LINKY = "hc_fallback_linky_{}"
 ISSUE_UNKNOWN_CONSUMPTION_LABEL = "unknown_consumption_label_{}"

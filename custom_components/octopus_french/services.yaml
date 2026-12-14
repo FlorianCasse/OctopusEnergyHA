@@ -23,3 +23,14 @@ purge_orphan_statistics:
       default: false
       selector:
         boolean:
+
+probe_measurement_granularity:
+  fields:
+    frequency:
+      required: false
+      default: HALF_HOUR_INTERVAL
+      selector:
+        select:
+          options:
+            - HALF_HOUR_INTERVAL
+            - HOUR_INTERVAL

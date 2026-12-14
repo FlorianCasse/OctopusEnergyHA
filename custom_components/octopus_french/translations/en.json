@@ -1510,6 +1510,16 @@
         }
       }
     },
+    "probe_measurement_granularity": {
+      "name": "Probe measurement granularity",
+      "description": "Read-only diagnostic: one measurements request over yesterday to tell whether a sub-daily curve exists. Returns only availability and step in minutes, never values.",
+      "fields": {
+        "frequency": {
+          "name": "Frequency",
+          "description": "Interval type to test."
+        }
+      }
+    },
     "purge_orphan_statistics": {
       "name": "Purge orphan statistics",
       "description": "Lists the statistic series no active meter can feed any more, for instance after a tariff change. Nothing is deleted without confirmation.",
